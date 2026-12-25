@@ -3725,7 +3725,10 @@ until it fits; the height sent is the height kept. When the full-page capture
 fails or never fits, the first screen is taken instead, as a viewport JPEG
 from the top. Failed loads, documents answered with a non-2xx status,
 redirects to another origin or path (query/hash changes are allowed), and
-frames that never fit are dropped. An image POST waits five seconds at most
+frames that never fit are dropped. A capture that doesn't reach the bottom
+of the page (the fit or the height cap cut it, or only the first screen was
+taken of a taller page) carries `cut: true` on its attach; otherwise `cut` is
+left out. An image POST waits five seconds at most
 (other frame requests two), still under the six seconds `critiques off` and
 `forget` wait for the lock. No
 other page or state is opened.

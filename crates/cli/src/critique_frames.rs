@@ -70,6 +70,13 @@ fn measure(page: &mut impeccable_browser::cdp::Page<'_>, marks: &[(String, Strin
         .collect()
 }
 
+/// Whether the page goes on below a capture that kept `kept` pixels of a `taken`-pixel shot of
+/// a `document`-pixel-tall page: the fit cut it, the height cap did, or only the first screen
+/// was taken. Half a pixel of rounding is not a cut.
+fn continues_below(kept: u32, taken: f64, document: f64) -> bool {
+    (kept as f64) + 0.5 < taken || taken + 0.5 < document
+}
+
 /// Document rects as the service takes them: whole pixels inside a `width` x `height` capture
 /// whose left edge is document x `origin_x`, at least 1x1 after the cut, each id once, at most
 /// [`MAX_MARKS`]. One bad mark refuses the whole attach, so anything else is left out here.
@@ -205,7 +212,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                         measure(&mut page, &marks)
                     };
                     let w = shot.width.round().max(1.0) as u32;
-                    (w, kept, bytes, boxes(&rects, shot.origin_x, w, kept))
+                    let cut = continues_below(kept, shot.height, shot.document_height);
+                    (w, kept, bytes, boxes(&rects, shot.origin_x, w, kept), cut)
                 }
                 // A page the full-page capture can't take, or can't fit, still gets the first
                 // screen it got before, measured from the top.
@@ -214,7 +222,12 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                     let b64 = page.screenshot_viewport_jpeg(80).ok()?;
                     let (bytes, kept) = impeccable_browser::fullpage::fit_jpeg(&b64, LIMIT, height)?;
                     let rects = if marks.is_empty() { Vec::new() } else { measure(&mut page, &marks) };
-                    (width, kept, bytes, boxes(&rects, 0.0, width, kept))
+                    let document = match page.evaluate("(document.scrollingElement || document.documentElement).scrollHeight") {
+                        Ok(EvalOutcome::Value(v)) => v.as_f64().unwrap_or(0.0),
+                        _ => 0.0,
+                    };
+                    let cut = continues_below(kept, height as f64, document);
+                    (width, kept, bytes, boxes(&rects, 0.0, width, kept), cut)
                 }
             };
             if !same_page(&url, &location(&mut page)?) {
@@ -223,8 +236,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             Some(frame)
         })();
         page.close();
-        if let Some((w, h, bytes, marks)) = capture {
-            frames.push((viewport, w, h, bytes, marks));
+        if let Some((w, h, bytes, marks, cut)) = capture {
+            frames.push((viewport, w, h, bytes, marks, cut));
         }
     }
     // Drop kills the owned browser immediately; graceful close can wait five seconds.
@@ -253,7 +266,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                 .filter(|d| !d.is_zero())
         };
         let mut captures = Vec::new();
-        for (viewport, width, height, bytes, marks) in frames {
+        for (viewport, width, height, bytes, marks, cut) in frames {
             let Some(wait) = left() else { break };
             let hash = format!("{:x}", Sha256::digest(&bytes));
             let Some(reserved) = frame_request(&io, login, wait, |client, token| {
@@ -292,6 +305,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             }
             if !marks.is_empty() {
                 frame["marks"] = Value::Array(marks);
+            }
+            // Only when the page goes on below the picture; the service refuses `false`.
+            if cut {
+                frame["cut"] = true.into();
             }
             captures.push(frame);
         }
@@ -356,6 +373,16 @@ mod tests {
         assert_eq!(Value::Array(boxes(&[r("A1", [-100.0, 0.0, 50.0, 10.0])], -200.0, 1440, 900)), json!([{"id": "A1", "box": [100, 0, 50, 10]}]));
         let many: Vec<_> = (1..=30).map(|n| r(&format!("F{n}"), [0.0, 0.0, 10.0, 10.0])).collect();
         assert_eq!(boxes(&many, 0.0, 100, 100).len(), MAX_MARKS);
+    }
+
+    #[test]
+    fn a_capture_is_cut_only_when_the_page_goes_on_below_it() {
+        assert!(!continues_below(2600, 2600.0, 2600.0));
+        assert!(!continues_below(2600, 2600.4, 2600.3));
+        assert!(continues_below(4900, 14317.0, 14317.0), "the fit cut it");
+        assert!(continues_below(20000, 20000.0, 31000.0), "the height cap cut it");
+        assert!(continues_below(900, 900.0, 2600.0), "only the first screen");
+        assert!(!continues_below(900, 900.0, 640.0), "a short page fits its first screen");
     }
 
     #[test]

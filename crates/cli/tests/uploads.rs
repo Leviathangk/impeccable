@@ -914,6 +914,7 @@ fn critique_screenshots_are_full_page_with_a_box_per_marked_finding() {
     let desktop = captures.iter().find(|c| c["viewport"] == "desktop").unwrap();
     assert_eq!(desktop["width"], 1440);
     assert!(desktop["height"].as_u64().unwrap() >= 2600, "{desktop}");
+    assert!(desktop.get("cut").is_none(), "the whole page fit: {desktop}");
     assert_eq!(desktop["marks"], serde_json::json!([{"id": "F1", "box": [40, 1800, 300, 120]}]), "{desktop}");
     let phone = captures.iter().find(|c| c["viewport"] == "phone").unwrap();
     assert_eq!(phone["marks"][0]["id"], "F1", "{phone}");

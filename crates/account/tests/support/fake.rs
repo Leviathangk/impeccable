@@ -497,7 +497,8 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                             json(400, serde_json::json!({"error": "invalid", "field": "captures"}))
                         } else {
                         for c in captures {
-                            assert!(c.as_object().unwrap().keys().all(|k| ["key", "viewport", "width", "height", "label", "marks"].contains(&k.as_str())));
+                            assert!(c.as_object().unwrap().keys().all(|k| ["key", "viewport", "width", "height", "label", "marks", "cut"].contains(&k.as_str())));
+                            if let Some(cut) = c.get("cut") { assert_eq!(cut, &serde_json::Value::Bool(true), "false is refused"); }
                             // The service's own rule: any bad mark refuses the whole attach.
                             if let Some(marks) = c.get("marks") {
                                 let (w, h) = (c["width"].as_u64().unwrap(), c["height"].as_u64().unwrap());
