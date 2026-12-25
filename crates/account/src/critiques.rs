@@ -1162,7 +1162,7 @@ pub fn frame_request<R>(
     frame_request_within(io, login, wait.min(Duration::from_secs(2)), send)
 }
 
-/// [`frame_request`] for a frame's image bytes (up to a megabyte): five seconds at most, still
+/// [`frame_request`] for a frame's image bytes (up to 300,000): five seconds at most, still
 /// below `ADMISSION_OFF_WAIT`, so a slower uplink still lands it.
 pub fn frame_image_request<R>(
     io: &Io,

@@ -461,7 +461,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     let hash = v["sha256"].as_str().unwrap();
                     assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                     let bytes = v["bytes"].as_u64().unwrap() as usize;
-                    assert!((12..=1_000_000).contains(&bytes));
+                    assert!((12..=300_000).contains(&bytes));
                     let held = r.capture_reservations.iter().find(|(_, (h, _, done))| h == hash && *done).map(|(k, _)| k.clone());
                     if let Some(key) = held {
                         json(200, serde_json::json!({"key": key}))
@@ -476,7 +476,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     assert_eq!(headers.get("content-type").map(String::as_str), Some("image/jpeg"));
                     assert_eq!(headers["content-length"].parse::<usize>().unwrap(), body.len());
                     assert_eq!(*size, body.len());
-                    assert!(body.len() <= 1_000_000 && body.len() >= 12);
+                    assert!(body.len() <= 300_000 && body.len() >= 12);
                     assert_eq!(&body[..3], &[0xFF, 0xD8, 0xFF]);
                     assert_eq!(*hash, sha256_hex(&body));
                     *done = true;
