@@ -60,9 +60,12 @@ pub fn page(account: &Account, id: &str) -> Option<String> {
 /// Whether this session may open a browser on the person's desktop.
 fn may_open(io: &Io) -> bool {
     let set = |k: &str| io.env.get(k).is_some_and(|v| !v.is_empty() && v != "0" && v != "false");
-    !["IMPECCABLE_NO_BROWSER", "CI", "IMPECCABLE_QUESTION_DISABLED", "SSH_CONNECTION", "SSH_TTY"]
+    let blocked = ["IMPECCABLE_NO_BROWSER", "CI", "IMPECCABLE_QUESTION_DISABLED", "SSH_CONNECTION", "SSH_TTY"]
         .iter()
-        .any(|k| set(k))
+        .any(|k| set(k));
+    // Elsewhere than macOS and Windows a browser needs a display to show on.
+    let display = cfg!(any(target_os = "macos", windows)) || set("DISPLAY") || set("WAYLAND_DISPLAY");
+    !blocked && display
 }
 
 /// The signed-in login when this run's report would upload to a Pro account. Local reads first;
@@ -87,19 +90,28 @@ fn uploading_pro(io: &Io, root: &str) -> Option<(Account, u64)> {
 /// upload to a Pro account, and never changes the exit code of the command it rides on.
 pub fn begin(io: &mut Io, report: Report, root: &str, slug: &str) {
     let Some((account, login)) = uploading_pro(io, root) else { return };
-    let Some(id) = new_id() else { return };
-    let path = file(&account, login, report, root, slug);
-    let Some(dir) = path.parent() else { return };
-    if crate::store::private_dir(&account.dir()).is_err() || crate::store::private_dir(dir).is_err() {
-        return;
-    }
-    let kept = json!({"id": id, "at": crate::session::now()}).to_string();
-    if crate::store::write_private(&path, kept.as_bytes()).is_err() {
-        return;
-    }
+    // A run already begun for this report (the agent asked twice) keeps its id and its open
+    // page: a second id would leave the first page waiting for ever.
+    let again = begun(&account, login, report, root, slug);
+    let id = match again.clone() {
+        Some(id) => id,
+        None => {
+            let Some(id) = new_id() else { return };
+            let path = file(&account, login, report, root, slug);
+            let Some(dir) = path.parent() else { return };
+            if crate::store::private_dir(&account.dir()).is_err() || crate::store::private_dir(dir).is_err() {
+                return;
+            }
+            let kept = json!({"id": id, "at": crate::session::now()}).to_string();
+            if crate::store::write_private(&path, kept.as_bytes()).is_err() {
+                return;
+            }
+            id
+        }
+    };
     // A service with no account pages here (a development one) still gets the id.
     let Some(url) = page(&account, &id) else { return };
-    let opened = may_open(io) && crate::open_browser(&url);
+    let opened = again.is_none() && may_open(io) && crate::open_browser(&url);
     let what = kind(report);
     io.out(&if opened {
         format!("Opened this {what}'s page; it fills in when the report is saved: {url}\n")
@@ -161,7 +173,11 @@ mod tests {
             let (io, _) = Io::captured("", std::path::PathBuf::from("/"), [(key.to_string(), "1".to_string())].into_iter().collect());
             assert!(!may_open(&io), "{key}");
         }
-        let (io, _) = Io::captured("", std::path::PathBuf::from("/"), [("CI".to_string(), "0".to_string())].into_iter().collect());
+        let (io, _) = Io::captured("", std::path::PathBuf::from("/"), [("CI".to_string(), "0".to_string()), ("DISPLAY".to_string(), ":0".to_string())].into_iter().collect());
         assert!(may_open(&io));
+        if !cfg!(any(target_os = "macos", windows)) {
+            let (io, _) = Io::captured("", std::path::PathBuf::from("/"), Default::default());
+            assert!(!may_open(&io), "no display, no browser");
+        }
     }
 }

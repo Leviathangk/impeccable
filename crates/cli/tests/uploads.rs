@@ -960,6 +960,10 @@ fn a_begun_critique_uploads_under_the_id_its_page_waits_for() {
         .as_str()
         .unwrap()
         .to_string();
+    // Asked twice, the run keeps its id, so the page it opened still fills in.
+    begin();
+    assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1);
+    assert!(String::from_utf8_lossy(&std::fs::read(&kept[0]).unwrap()).contains(&id));
     let out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
         .env("IMPECCABLE_CRITIQUE_META", META)
         .output()
@@ -967,6 +971,29 @@ fn a_begun_critique_uploads_under_the_id_its_page_waits_for() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fake.record.lock().unwrap().critiques.last().unwrap()["critiqueId"], id.as_str());
     assert!(!kept[0].exists(), "a saved report forgets its begun id");
+
+    // The targets the skill passes: a source path, from a subdirectory, and a dev-server URL.
+    let sub = root.join("src");
+    std::fs::create_dir_all(sub.join("pages")).unwrap();
+    std::fs::write(sub.join("pages/pricing.html"), "<h1>Pricing</h1>\n").unwrap();
+    std::fs::write(sub.join("report.md"), "# Report\nCrowded header.\n").unwrap();
+    for (cwd, target) in [(&sub, "pages/pricing.html"), (&root, "http://localhost:5173/pricing")] {
+        let out = run(&env, cwd, &["critique-storage", "slug", target]);
+        assert!(out.status.success(), "{target}: {}", String::from_utf8_lossy(&out.stderr));
+        let begun: Vec<_> = std::fs::read_dir(&runs).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(begun.len(), 1, "{target}");
+        let id = serde_json::from_slice::<serde_json::Value>(&std::fs::read(&begun[0]).unwrap()).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let out = impeccable(&env, cwd, &["critique-storage", "write", target, "report.md"])
+            .env("IMPECCABLE_CRITIQUE_META", META)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{target}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fake.record.lock().unwrap().critiques.last().unwrap()["critiqueId"], id.as_str(), "{target}");
+        assert!(!begun[0].exists(), "{target}");
+    }
     // The next report, not begun, gets an id of its own.
     let out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
         .env("IMPECCABLE_CRITIQUE_META", META)

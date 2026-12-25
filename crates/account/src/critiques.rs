@@ -1159,7 +1159,29 @@ pub fn frame_request<R>(
 ) -> Option<R> {
     // Under the lock, like a report upload: two seconds at most, well below
     // `ADMISSION_OFF_WAIT` so `critiques off` and `forget` always get their turn.
-    let wait = wait.min(Duration::from_secs(2));
+    frame_request_within(io, login, wait.min(Duration::from_secs(2)), send)
+}
+
+/// [`frame_request`] for a frame's image bytes (up to a megabyte): five seconds at most, still
+/// below `ADMISSION_OFF_WAIT`, so a slower uplink still lands it.
+pub fn frame_image_request<R>(
+    io: &Io,
+    login: u64,
+    wait: Duration,
+    send: impl FnOnce(&Client, &str) -> R,
+) -> Option<R> {
+    const _: () = assert!(FRAME_IMAGE_WAIT.as_secs() < ADMISSION_OFF_WAIT.as_secs());
+    frame_request_within(io, login, wait.min(FRAME_IMAGE_WAIT), send)
+}
+
+const FRAME_IMAGE_WAIT: Duration = Duration::from_secs(5);
+
+fn frame_request_within<R>(
+    io: &Io,
+    login: u64,
+    wait: Duration,
+    send: impl FnOnce(&Client, &str) -> R,
+) -> Option<R> {
     let session = frame_session(io, login, wait)?;
     let account = session.account();
     let _admission = crate::store::Store::critique_lock_for(&account.home, Duration::ZERO).ok()?;

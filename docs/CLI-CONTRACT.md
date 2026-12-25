@@ -3718,12 +3718,16 @@ under; it captures nothing for any other sign-in.
 Within a single 30-second budget it loads the page once at desktop 1440×900
 and once at phone 390×844, hides consent banners and overlays as the URL scan
 does, scrolls through it a window at a time (2.5 s at most) so what loads on
-scroll is there, and takes a full-page JPEG at quality 80, at most 32768 px
+scroll is there, and takes a full-page JPEG at quality 80, at most 20000 px
 tall. A capture over 1,000,000 bytes is re-encoded at 60, then 40, then cut
 from the bottom (to seven tenths at a time, never below the viewport height)
-until it fits; the height sent is the height kept. Failed loads, documents
-answered with a non-2xx status, redirects to another origin or path
-(query/hash changes are allowed), and frames that never fit are dropped. No
+until it fits; the height sent is the height kept. When the full-page capture
+fails or never fits, the first screen is taken instead, as a viewport JPEG
+from the top. Failed loads, documents answered with a non-2xx status,
+redirects to another origin or path (query/hash changes are allowed), and
+frames that never fit are dropped. An image POST waits five seconds at most
+(other frame requests two), still under the six seconds `critiques off` and
+`forget` wait for the lock. No
 other page or state is opened.
 
 **Marks.** The critique meta may carry `marks`, a map from a finding id to a
@@ -3749,8 +3753,11 @@ account directory (`runs/`, keyed by sign-in, report kind, project root and
 slug, never in the project). Where the service has account pages it prints
 one more stdout line after the slug with `<home>/-/critiques?run=<id>`, and
 opens it in the browser unless `IMPECCABLE_NO_BROWSER`, `CI`,
-`IMPECCABLE_QUESTION_DISABLED`, `SSH_CONNECTION` or `SSH_TTY` is set. The
-next upload of that report within six hours sends that id as `critiqueId`,
+`IMPECCABLE_QUESTION_DISABLED`, `SSH_CONNECTION` or `SSH_TTY` is set (and,
+outside macOS and Windows, only with `DISPLAY` or `WAYLAND_DISPLAY`). The
+same call again within six hours keeps that id and prints the address
+without opening it again. The next upload of that report within six hours
+sends that id as `critiqueId`,
 and the kept id is removed once the service answers `recorded` or `repeat`.
 Otherwise nothing is kept, printed or opened, and no request is made before
 the sign-in and plan are read from files. Every request below rechecks that sign-in, `critiques:write` and the

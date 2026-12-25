@@ -1,5 +1,5 @@
 //! Best-effort detached critique frames. No output, receipts, or retries.
-use impeccable_account::critiques::{frame_request, frame_session};
+use impeccable_account::critiques::{frame_image_request, frame_request, frame_session};
 use impeccable_browser::{
     cdp::{Browser, EvalOutcome, Viewport},
     discovery,
@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 /// The service's cap on one frame.
 const LIMIT: usize = 1_000_000;
-/// The tallest capture the service takes.
-const MAX_HEIGHT: f64 = 32768.0;
+/// The tallest capture taken, as `shot` and the first-screen check cut theirs (the service takes
+/// up to 32768).
+const MAX_HEIGHT: f64 = 20000.0;
 const CONTENT_TYPE: &str = "image/jpeg";
 /// Most marks one capture carries; the service refuses more.
 const MAX_MARKS: usize = impeccable_context::critique_storage::MAX_MARKS;
@@ -188,20 +189,38 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             hide(&mut page);
             let _ = page.evaluate(SWEEP_JS);
             hide(&mut page);
-            let shot = impeccable_browser::fullpage::capture_full_page(&mut page, MAX_HEIGHT, 80).ok()?;
-            // Boxes from this same load, so they sit where the pixels are. A capture stitched
-            // from an inner scroller's tiles has no single document to measure against.
-            let rects = if marks.is_empty() || shot.method == impeccable_browser::fullpage::method::STITCHED {
-                Vec::new()
-            } else {
-                measure(&mut page, &marks)
+            let full = impeccable_browser::fullpage::capture_full_page(&mut page, MAX_HEIGHT, 80)
+                .ok()
+                .and_then(|shot| {
+                    let (bytes, kept) = impeccable_browser::fullpage::fit_jpeg(&shot.jpeg_base64, LIMIT, height)?;
+                    Some((shot, bytes, kept))
+                });
+            let frame = match full {
+                Some((shot, bytes, kept)) => {
+                    // Boxes from this same load, so they sit where the pixels are. A capture
+                    // stitched from an inner scroller's tiles has no single document to measure.
+                    let rects = if marks.is_empty() || shot.method == impeccable_browser::fullpage::method::STITCHED {
+                        Vec::new()
+                    } else {
+                        measure(&mut page, &marks)
+                    };
+                    let w = shot.width.round().max(1.0) as u32;
+                    (w, kept, bytes, boxes(&rects, shot.origin_x, w, kept))
+                }
+                // A page the full-page capture can't take, or can't fit, still gets the first
+                // screen it got before, measured from the top.
+                None => {
+                    let _ = page.evaluate("scrollTo(0, 0)");
+                    let b64 = page.screenshot_viewport_jpeg(80).ok()?;
+                    let (bytes, kept) = impeccable_browser::fullpage::fit_jpeg(&b64, LIMIT, height)?;
+                    let rects = if marks.is_empty() { Vec::new() } else { measure(&mut page, &marks) };
+                    (width, kept, bytes, boxes(&rects, 0.0, width, kept))
+                }
             };
             if !same_page(&url, &location(&mut page)?) {
                 return None;
             }
-            let (bytes, kept) = impeccable_browser::fullpage::fit_jpeg(&shot.jpeg_base64, LIMIT, height)?;
-            let shot_width = shot.width.round().max(1.0) as u32;
-            Some((shot_width, kept, bytes, boxes(&rects, shot.origin_x, shot_width, kept)))
+            Some(frame)
         })();
         page.close();
         if let Some((w, h, bytes, marks)) = capture {
@@ -259,7 +278,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                     continue;
                 };
                 let Some(wait) = left() else { break };
-                match frame_request(&io, login, wait, |client, token| client.post_capture(upload, token, CONTENT_TYPE, &bytes)) {
+                match frame_image_request(&io, login, wait, |client, token| client.post_capture(upload, token, CONTENT_TYPE, &bytes)) {
                     None => return,
                     Some(Ok(v)) if v["key"].as_str() == Some(key) => {}
                     Some(Err(e)) if e.status() == Some(429) => return,
