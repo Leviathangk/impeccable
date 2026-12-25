@@ -248,6 +248,15 @@ fn serve_pricing_page() -> (
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     std::thread::JoinHandle<()>,
 ) {
+    serve_page("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{background:#fcfaf7;color:#222;font:24px sans-serif}</style><h1>Pricing</h1>")
+}
+
+fn serve_page(body: &'static str) -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
     use std::io::{Read, Write};
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -275,7 +284,6 @@ fn serve_pricing_page() -> (
                         if String::from_utf8_lossy(&buf[..n]).starts_with("GET /pricing ") {
                             seen.fetch_add(1, Ordering::SeqCst);
                         }
-                        let body = "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{background:#fcfaf7;color:#222;font:24px sans-serif}</style><h1>Pricing</h1>";
                         let _ = write!(
                             stream,
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -851,4 +859,119 @@ fn the_subject_renewal_renews_only_the_sign_in_it_was_started_for() {
     assert!(run(&env, &root, &["critiques-refresh", "--subject-for", &own]).status.success());
     assert_eq!(fake.hits("/oauth/token"), tokens_before + 1);
     assert!(!impeccable_account::uploads::subjectless(&account));
+}
+
+/// Turns critique uploads and screenshots on for the signed-in person, as Settings would.
+fn screenshots_on(env: &HashMap<String, String>, root: &Path) -> impeccable_account::config::Account {
+    let account = impeccable_account::config::Account::from_env(env).unwrap();
+    assert!(run(env, root, &["critiques", "on"]).status.success());
+    for kind in [impeccable_account::uploads::Kind::Critiques, impeccable_account::uploads::Kind::Screenshots] {
+        impeccable_account::uploads::set_choice(&account, kind, true).unwrap();
+    }
+    account
+}
+
+fn wait_for_captures(fake: &Fake, n: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while std::time::Instant::now() < deadline && fake.record.lock().unwrap().captures.len() < n {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+// Catches: screenshots cut at the first screen, boxes measured somewhere other than the capture
+// they're drawn on, a mark for an id the report never names or a selector that matches several
+// elements, and a refused mark costing the screenshots too.
+#[test]
+fn critique_screenshots_are_full_page_with_a_box_per_marked_finding() {
+    use std::sync::atomic::Ordering;
+    let (fake, env, root) = signed_in("uploads-full-page-marks");
+    if impeccable_browser::discovery::find_browser(&env).is_err() {
+        eprintln!("no browser: skipped");
+        return;
+    }
+    screenshots_on(&env, &root);
+    let (page_url, _hits, stop, server) = serve_page(
+        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{margin:0;font:24px sans-serif}#hero{position:absolute;left:40px;top:1800px;width:300px;height:120px;background:#c33}.row{height:40px}</style><div style='height:2600px'><div class=row>a</div><div class=row>b</div></div><div id=hero>Buy</div>",
+    );
+    std::fs::write(root.join("marked.md"), "# Report\nF1 The buy button sits too low.\nF3 Rows crowd.\n").unwrap();
+    let mut meta: serde_json::Value = serde_json::from_str(META).unwrap();
+    meta["url"] = page_url.into();
+    meta["marks"] = serde_json::json!({"F1": "#hero", "F2": "#nope", "F3": ".row", "F7": "#hero"});
+    let save = |meta: &serde_json::Value| {
+        let out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "marked.md"])
+            .env("IMPECCABLE_CRITIQUE_META", meta.to_string())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    save(&meta);
+    wait_for_captures(&fake, 2);
+    let captures = fake.record.lock().unwrap().captures.clone();
+    assert_eq!(captures.len(), 2, "{captures:?}");
+    // The selectors never leave the machine, only the boxes.
+    let sent = fake.record.lock().unwrap().critiques.last().unwrap().to_string();
+    assert!(!sent.contains("#hero") && !sent.contains("marks"), "{sent}");
+    let desktop = captures.iter().find(|c| c["viewport"] == "desktop").unwrap();
+    assert_eq!(desktop["width"], 1440);
+    assert!(desktop["height"].as_u64().unwrap() >= 2600, "{desktop}");
+    assert_eq!(desktop["marks"], serde_json::json!([{"id": "F1", "box": [40, 1800, 300, 120]}]), "{desktop}");
+    let phone = captures.iter().find(|c| c["viewport"] == "phone").unwrap();
+    assert_eq!(phone["marks"][0]["id"], "F1", "{phone}");
+    assert_eq!(phone["marks"].as_array().unwrap().len(), 1);
+
+    // A service that refuses the marks still gets the screenshots, without them.
+    fake.knobs.lock().unwrap().refuse_marks = true;
+    save(&meta);
+    wait_for_captures(&fake, 4);
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.refused_attaches, 1);
+    assert_eq!(r.captures.len(), 4);
+    assert!(r.captures[2..].iter().all(|c| c.get("marks").is_none()));
+    drop(r);
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+// Catches: the page a critique opened at its start never filling in, because the report
+// uploaded under an id of its own, and a begun id outliving the report it was for.
+#[test]
+fn a_begun_critique_uploads_under_the_id_its_page_waits_for() {
+    let (fake, env, root) = signed_in("uploads-begun-run");
+    let account = screenshots_on(&env, &root);
+    let dir = account.dir();
+    let runs = dir.join("runs");
+    let begin = || {
+        let out = run(&env, &root, &["critique-storage", "slug", "pricing"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().next(), Some("pricing"));
+        out
+    };
+    // On Free nothing is begun.
+    std::fs::write(dir.join("plan"), "free 99999999999\n").unwrap();
+    begin();
+    assert!(!runs.exists());
+    // On Pro (the files `context`'s PLAN line reads), the slug call begins the run.
+    std::fs::write(dir.join("plan"), "pro 99999999999\n").unwrap();
+    std::fs::write(dir.join("sign-in-open"), "1 99999999999\n").unwrap();
+    begin();
+    let kept: Vec<_> = std::fs::read_dir(&runs).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(kept.len(), 1);
+    let id = serde_json::from_slice::<serde_json::Value>(&std::fs::read(&kept[0]).unwrap()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fake.record.lock().unwrap().critiques.last().unwrap()["critiqueId"], id.as_str());
+    assert!(!kept[0].exists(), "a saved report forgets its begun id");
+    // The next report, not begun, gets an id of its own.
+    let out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_ne!(fake.record.lock().unwrap().critiques.last().unwrap()["critiqueId"], id.as_str());
 }

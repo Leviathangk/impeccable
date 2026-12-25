@@ -323,11 +323,12 @@ impl Client {
     }
 
     /// Critique frame upload: authenticated, same-origin, exact byte length.
-    pub fn post_capture(&self, url: &str, bearer: &str, body: &[u8]) -> Result<serde_json::Value, ApiError> {
+    /// `content_type` is the one the capture was reserved with (`image/jpeg` or `image/webp`).
+    pub fn post_capture(&self, url: &str, bearer: &str, content_type: &str, body: &[u8]) -> Result<serde_json::Value, ApiError> {
         self.checked(url)?;
         json_body(self.agent().post(url)
             .set("authorization", &bearer_header(bearer)?)
-            .set("content-type", "image/webp")
+            .set("content-type", content_type)
             .set("content-length", &body.len().to_string())
             .send_bytes(body))
     }

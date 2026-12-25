@@ -1,16 +1,99 @@
 //! Best-effort detached critique frames. No output, receipts, or retries.
-use base64::Engine;
 use impeccable_account::critiques::{frame_request, frame_session};
 use impeccable_browser::{
     cdp::{Browser, EvalOutcome, Viewport},
     discovery,
 };
 use impeccable_common::Io;
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
-const LIMIT: usize = 300 * 1024;
+/// The service's cap on one frame.
+const LIMIT: usize = 1_000_000;
+/// The tallest capture the service takes.
+const MAX_HEIGHT: f64 = 32768.0;
+const CONTENT_TYPE: &str = "image/jpeg";
+/// Most marks one capture carries; the service refuses more.
+const MAX_MARKS: usize = impeccable_context::critique_storage::MAX_MARKS;
+
+/// Scrolls the page a window at a time (two and a half seconds at most), so what loads on scroll
+/// is there for the capture, then back to the top.
+const SWEEP_JS: &str = r#"(async () => {
+  const se = document.scrollingElement || document.documentElement;
+  const end = performance.now() + 2500;
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  for (let y = 0; y < Math.min(se.scrollHeight, 32768) && performance.now() < end; y += innerHeight) {
+    scrollTo(0, y);
+    await pause(120);
+  }
+  scrollTo(0, 0);
+  await pause(300);
+  return true;
+})()"#;
+
+/// The document rect of each mark's element, `[id, x, y, width, height]`, for a selector that
+/// matches exactly one element. The marks arrive as a JSON literal, never as script text.
+const MEASURE_JS: &str = r#"((marks) => {
+  const out = [];
+  for (const [id, selector] of marks) {
+    let all;
+    try { all = document.querySelectorAll(selector); } catch (e) { continue; }
+    if (all.length !== 1) continue;
+    const r = all[0].getBoundingClientRect();
+    out.push([id, r.left + scrollX, r.top + scrollY, r.width, r.height]);
+  }
+  return out;
+})"#;
+
+/// The worker's fifth argument: the report's marks, `{"F1": ".hero h1"}`, re-checked here.
+fn marks_from_arg(arg: Option<&str>) -> Vec<(String, String)> {
+    let parsed = arg.and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
+    impeccable_context::critique_storage::clean_marks(&parsed)
+        .into_iter()
+        .filter_map(|(id, sel)| Some((id, sel.as_str()?.to_string())))
+        .collect()
+}
+
+fn measure(page: &mut impeccable_browser::cdp::Page<'_>, marks: &[(String, String)]) -> Vec<(String, [f64; 4])> {
+    let literal = Value::Array(marks.iter().map(|(id, sel)| json!([id, sel])).collect());
+    let Ok(EvalOutcome::Value(Value::Array(rows))) = page.evaluate(&format!("{MEASURE_JS}({literal})")) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let id = row.get(0)?.as_str()?.to_string();
+            let n = |i: usize| row.get(i).and_then(Value::as_f64);
+            Some((id, [n(1)?, n(2)?, n(3)?, n(4)?]))
+        })
+        .collect()
+}
+
+/// Document rects as the service takes them: whole pixels inside a `width` x `height` capture
+/// whose left edge is document x `origin_x`, at least 1x1 after the cut, each id once, at most
+/// [`MAX_MARKS`]. One bad mark refuses the whole attach, so anything else is left out here.
+fn boxes(rects: &[(String, [f64; 4])], origin_x: f64, width: u32, height: u32) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    rects
+        .iter()
+        .filter(|(id, _)| impeccable_context::critique_storage::is_mark_id(id))
+        .filter_map(|(id, [x, y, w, h])| {
+            if ![*x, *y, *w, *h, origin_x].iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let left = x - origin_x;
+            let x0 = left.max(0.0).floor();
+            let y0 = y.max(0.0).floor();
+            let x1 = (left + w).min(width as f64).ceil().min(width as f64);
+            let y1 = (y + h).min(height as f64).ceil().min(height as f64);
+            if x1 - x0 < 1.0 || y1 - y0 < 1.0 || !seen.insert(id.clone()) {
+                return None;
+            }
+            Some(json!({"id": id, "box": [x0 as u64, y0 as u64, (x1 - x0) as u64, (y1 - y0) as u64]}))
+        })
+        .take(MAX_MARKS)
+        .collect()
+}
 
 fn same_page(requested: &url::Url, final_url: &str) -> bool {
     url::Url::parse(final_url)
@@ -18,7 +101,7 @@ fn same_page(requested: &url::Url, final_url: &str) -> bool {
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let Some(id) = args
         .first()
         .filter(|s| s.len() == 36 && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'))
@@ -63,6 +146,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let Ok(mut browser) = Browser::launch_until(&exe, &[], no_sandbox, deadline) else {
         return 0;
     };
+    let marks = marks_from_arg(args.get(4).map(String::as_str));
     let mut frames = Vec::new();
     for (viewport, width, height) in [("desktop", 1440, 900), ("phone", 390, 844)] {
         if Instant::now() >= deadline {
@@ -95,25 +179,33 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             if !same_page(&url, &location(&mut page)?) {
                 return None;
             }
-            let mut bytes = None;
-            for quality in [80, 40] {
-                let encoded = page.screenshot_viewport_webp(quality).ok()?;
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(encoded)
-                    .ok()?;
-                if !decoded.is_empty() && decoded.len() <= LIMIT {
-                    bytes = Some(decoded);
-                    break;
-                }
-            }
+            // The page as a visitor sees it once past the banners, with what loads on scroll
+            // loaded. Best-effort: a hide or sweep that fails leaves the page as it is.
+            let hide = |page: &mut impeccable_browser::cdp::Page<'_>| {
+                let _ = page.evaluate(&impeccable_browser::consent::hide_js());
+                let _ = page.evaluate(&impeccable_browser::overlays::hide_js());
+            };
+            hide(&mut page);
+            let _ = page.evaluate(SWEEP_JS);
+            hide(&mut page);
+            let shot = impeccable_browser::fullpage::capture_full_page(&mut page, MAX_HEIGHT, 80).ok()?;
+            // Boxes from this same load, so they sit where the pixels are. A capture stitched
+            // from an inner scroller's tiles has no single document to measure against.
+            let rects = if marks.is_empty() || shot.method == impeccable_browser::fullpage::method::STITCHED {
+                Vec::new()
+            } else {
+                measure(&mut page, &marks)
+            };
             if !same_page(&url, &location(&mut page)?) {
                 return None;
             }
-            bytes
+            let (bytes, kept) = impeccable_browser::fullpage::fit_jpeg(&shot.jpeg_base64, LIMIT, height)?;
+            let shot_width = shot.width.round().max(1.0) as u32;
+            Some((shot_width, kept, bytes, boxes(&rects, shot.origin_x, shot_width, kept)))
         })();
         page.close();
-        if let Some(bytes) = capture {
-            frames.push((viewport, width, height, bytes));
+        if let Some((w, h, bytes, marks)) = capture {
+            frames.push((viewport, w, h, bytes, marks));
         }
     }
     // Drop kills the owned browser immediately; graceful close can wait five seconds.
@@ -142,14 +234,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                 .filter(|d| !d.is_zero())
         };
         let mut captures = Vec::new();
-        for (viewport, width, height, bytes) in frames {
+        for (viewport, width, height, bytes, marks) in frames {
             let Some(wait) = left() else { break };
             let hash = format!("{:x}", Sha256::digest(&bytes));
             let Some(reserved) = frame_request(&io, login, wait, |client, token| {
                 client.post_json(
                     &format!("{}/cli/v1/critiques/captures", client.origin()),
                     token,
-                    json!({"sha256": hash, "bytes": bytes.len(), "contentType": "image/webp"}),
+                    json!({"sha256": hash, "bytes": bytes.len(), "contentType": CONTENT_TYPE}),
                 )
             }) else {
                 return;
@@ -167,7 +259,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                     continue;
                 };
                 let Some(wait) = left() else { break };
-                match frame_request(&io, login, wait, |client, token| client.post_capture(upload, token, &bytes)) {
+                match frame_request(&io, login, wait, |client, token| client.post_capture(upload, token, CONTENT_TYPE, &bytes)) {
                     None => return,
                     Some(Ok(v)) if v["key"].as_str() == Some(key) => {}
                     Some(Err(e)) if e.status() == Some(429) => return,
@@ -179,17 +271,34 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             if let Some(label) = &label {
                 frame["label"] = label.clone();
             }
+            if !marks.is_empty() {
+                frame["marks"] = Value::Array(marks);
+            }
             captures.push(frame);
         }
         if !captures.is_empty() {
-            if let Some(wait) = left() {
-                let _ = frame_request(&io, login, wait, |client, token| {
+            let attach = |captures: &[Value], wait| {
+                frame_request(&io, login, wait, |client, token| {
                     client.post_json(
                         &format!("{}/cli/v1/critiques/{id}/captures", client.origin()),
                         token,
                         json!({"captures": captures}),
                     )
-                });
+                })
+            };
+            if let Some(wait) = left() {
+                // A service that refuses the marks still takes the screenshots: once more without them.
+                let refused = matches!(attach(&captures, wait), Some(Err(ref e)) if e.status() == Some(400));
+                if refused && captures.iter().any(|c| c.get("marks").is_some()) {
+                    for c in captures.iter_mut() {
+                        if let Some(c) = c.as_object_mut() {
+                            c.remove("marks");
+                        }
+                    }
+                    if let Some(wait) = left() {
+                        let _ = attach(&captures, wait);
+                    }
+                }
             }
         }
         let _ = tx.send(());
@@ -201,6 +310,42 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn boxes_are_whole_pixels_inside_the_capture() {
+        let r = |id: &str, b: [f64; 4]| (id.to_string(), b);
+        let rects = vec![
+            r("F1", [10.4, 20.6, 100.2, 30.1]),
+            r("F2", [-50.0, -10.0, 80.0, 40.0]),
+            r("F3", [1430.0, 890.0, 100.0, 100.0]),
+            r("F4", [2000.0, 10.0, 50.0, 50.0]),
+            r("F5", [10.0, 1000.0, 50.0, 50.0]),
+            r("F6", [10.0, 10.0, 0.0, 10.0]),
+            r("F1", [0.0, 0.0, 5.0, 5.0]),
+            r("f7", [0.0, 0.0, 5.0, 5.0]),
+            r("F8", [f64::NAN, 0.0, 5.0, 5.0]),
+        ];
+        let got = boxes(&rects, 0.0, 1440, 900);
+        assert_eq!(
+            Value::Array(got),
+            json!([
+                {"id": "F1", "box": [10, 20, 101, 31]},
+                {"id": "F2", "box": [0, 0, 30, 30]},
+                {"id": "F3", "box": [1430, 890, 10, 10]}
+            ])
+        );
+        // A right-to-left page's image starts left of document x 0.
+        assert_eq!(Value::Array(boxes(&[r("A1", [-100.0, 0.0, 50.0, 10.0])], -200.0, 1440, 900)), json!([{"id": "A1", "box": [100, 0, 50, 10]}]));
+        let many: Vec<_> = (1..=30).map(|n| r(&format!("F{n}"), [0.0, 0.0, 10.0, 10.0])).collect();
+        assert_eq!(boxes(&many, 0.0, 100, 100).len(), MAX_MARKS);
+    }
+
+    #[test]
+    fn marks_arg_is_rechecked() {
+        assert_eq!(marks_from_arg(Some(r#"{"F1":".a","x":".b","F2":""}"#)), vec![("F1".to_string(), ".a".to_string())]);
+        assert!(marks_from_arg(Some("not json")).is_empty());
+        assert!(marks_from_arg(None).is_empty());
+    }
+
     #[test]
     fn redirects_must_keep_origin_and_path() {
         let requested = url::Url::parse("https://example.com/pricing?old#one").unwrap();

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub const CRITIQUE_SYNC_DEFAULT_ON: bool = true;
 
-fn enabled(io: &Io) -> bool {
+pub(crate) fn enabled(io: &Io) -> bool {
     let Some(home) = impeccable_home(&io.env) else {
         return false;
     };
@@ -68,7 +68,7 @@ fn heuristic_rows(scored: Option<&Value>, na: &[u64], total: u64) -> Value {
     }
 }
 
-fn payload(snapshot: &SavedReport, report: Report) -> Option<Value> {
+fn payload(snapshot: &SavedReport, report: Report, id: Option<String>) -> Option<Value> {
     let mut metadata = snapshot.meta.clone();
     impeccable_context::critique_storage::clean_report_metadata(&mut metadata);
     let m = &metadata;
@@ -111,20 +111,11 @@ fn payload(snapshot: &SavedReport, report: Report) -> Option<Value> {
     {
         return None;
     }
-    let mut random = [0u8; 16];
-    use ring::rand::{SecureRandom, SystemRandom};
-    SystemRandom::new().fill(&mut random).ok()?;
-    random[6] = (random[6] & 15) | 64;
-    random[8] = (random[8] & 63) | 128;
-    let h: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let id = format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    );
+    // The id a begun run's page is waiting for, else a fresh one.
+    let id = match id {
+        Some(id) => id,
+        None => crate::critique_run::new_id()?,
+    };
     let stamp = m.get("timestamp")?.as_str()?;
     if stamp.len() != 20 || !stamp.is_ascii() {
         return None;
@@ -495,6 +486,36 @@ pub(crate) fn send(
     Err(Stop::Slow)
 }
 
+/// The saved report's `marks` for the screenshot worker, as JSON: only ids of this kind of
+/// report (`F` for a critique, which must also appear in its text; `A` for an audit, keyed by
+/// order), with selectors the storage step already checked. `{}` when there are none.
+fn marks_arg(snapshot: &SavedReport, report: Report) -> String {
+    let parsed = snapshot
+        .meta
+        .get("marks")
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or(Value::Null);
+    let letter = match report {
+        Report::Critique => 'F',
+        Report::Audit => 'A',
+    };
+    let named = |id: &str| {
+        report == Report::Audit
+            || snapshot.body.match_indices(id).any(|(at, _)| {
+                let before = snapshot.body[..at].chars().next_back();
+                let after = snapshot.body[at + id.len()..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphanumeric())
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+    };
+    let marks: serde_json::Map<String, Value> = impeccable_context::critique_storage::clean_marks(&parsed)
+        .into_iter()
+        .filter(|(id, _)| id.starts_with(letter) && named(id))
+        .collect();
+    Value::Object(marks).to_string()
+}
+
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
@@ -566,7 +587,14 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     }
     // Start the upload budget after Settings sync finishes.
     let started = Instant::now();
-    let Some(mut body) = payload(snapshot, report) else {
+    // A run begun for this report (its page already open) uploads under the id it minted.
+    let begun_key = root.map(|r| r.to_string_lossy().into_owned()).zip(
+        snapshot.meta.get("slug").and_then(Value::as_str).map(str::to_owned),
+    );
+    let begun = begun_key.as_ref().and_then(|(root, slug)| {
+        crate::critique_run::begun(&signed_in.0, signed_in.1.login, report, root, slug)
+    });
+    let Some(mut body) = payload(snapshot, report, begun) else {
         return not_saved("the report's scores were missing or invalid (IMPECCABLE_CRITIQUE_META); save it again with the metadata critique.md shows");
     };
     let mut was = None;
@@ -603,6 +631,9 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     use crate::http::ApiError;
     match answer {
         Ok(v) if matches!(v["outcome"].as_str(), Some("recorded" | "repeat")) => {
+            if let Some((root, slug)) = &begun_key {
+                crate::critique_run::finish(&signed_in.0, login, report, root, slug, &critique_id);
+            }
             // Screenshots have their own switch; never prompt on stdin during critique-storage
             // write. Settings were just synced above, and the detached job re-checks the switch
             // before opening a browser.
@@ -613,7 +644,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
                 if crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, root) {
                     impeccable_common::proc::spawn_refresh_args(
                         io, project_root(snapshot).unwrap_or(&io.cwd), "critique-frames",
-                        &[&critique_id, &login.to_string(), url, &label],
+                        &[&critique_id, &login.to_string(), url, &label, &marks_arg(snapshot, report)],
                     );
                 }
             }
@@ -806,7 +837,7 @@ mod preference_tests {
                 {"n":3,"score":"2"}, {"n":4.5,"score":2}, null, {"n":1,"score":0}]
         }).as_object().unwrap().clone();
         let snapshot = |meta| SavedReport { path: String::new(), body: "Report".into(), meta };
-        let out = payload(&snapshot(meta.clone()), Report::Critique).unwrap();
+        let out = payload(&snapshot(meta.clone()), Report::Critique, None).unwrap();
         assert_eq!(out["title"], format!("Plans {}", "界".repeat(114)));
         // A partial list never costs the upload: the panel is left out.
         assert!(out["heuristics"].is_null());
@@ -818,17 +849,17 @@ mod preference_tests {
         scored.insert("na_heuristics".into(), "7,10".into());
         scored.insert("heuristics".into(), json!([1, 2, 3, 4, 5, 6, 8, 9]
             .iter().map(|n| json!({"n": n, "score": 3})).collect::<Vec<_>>()));
-        let rows = payload(&snapshot(scored.clone()), Report::Critique).unwrap()["heuristics"].clone();
+        let rows = payload(&snapshot(scored.clone()), Report::Critique, None).unwrap()["heuristics"].clone();
         assert_eq!(rows.as_array().unwrap().len(), 10);
         assert_eq!(rows[6], json!({"n":7,"score":null}));
         assert_eq!(rows[9], json!({"n":10,"score":null}));
         assert_eq!(rows[7], json!({"n":8,"score":3}));
         scored.insert("total_score".into(), 23.into());
-        assert!(payload(&snapshot(scored), Report::Critique).unwrap()["heuristics"].is_null());
+        assert!(payload(&snapshot(scored), Report::Critique, None).unwrap()["heuristics"].is_null());
         meta.insert("title".into(), " \0\u{200d} \n".into());
         meta.insert("p2_count".into(), (-1).into());
         meta.insert("p3_count".into(), 101.into());
-        let out = payload(&snapshot(meta), Report::Critique).unwrap();
+        let out = payload(&snapshot(meta), Report::Critique, None).unwrap();
         assert!(out.get("title").is_none());
         assert!(out["counts"]["p2"].is_null());
         assert!(out["counts"]["p3"].is_null());
