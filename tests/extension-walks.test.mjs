@@ -6246,7 +6246,7 @@ describe('walk badge on a narrow page', () => {
       await whole.page.close();
 
       // Too wide for one line on a phone: it wraps, the question whole and No, Yes and Stop on screen, and a Yes counts
-      // (REN-5127: on a phone journey Yes ran off the right edge, past reach). Down to 320, and on a page laid out wider
+      // (on a phone journey Yes ran off the right edge, past reach). Down to 320, and on a page laid out wider
       // than the screen.
       for (const [what, w, wider] of [['Delete the to-do “Buy oat milk and bread”', 390], ['Place the order '.repeat(12), 390], ['x'.repeat(200), 390], ['Delete the to-do “Buy oat milk and bread”', 320], ['Delete the to-do “Buy oat milk and bread”', 390, true]]) {
         const long = await open(what, w, 844, wider);

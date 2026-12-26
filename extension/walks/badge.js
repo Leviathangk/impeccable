@@ -165,7 +165,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     // The walk lays the page out at its own size, which can be larger than the window: keep to the part on screen.
     if (!fit || !host.isConnected) return;
     // Only what shows: on a phone the page can lay out wider than the screen (content wider than it), and `innerWidth`
-    // is that layout's width, so a badge placed by it ran off the right edge with its Yes (REN-5127).
+    // is that layout's width, so a badge placed by it ran off the right edge with its Yes.
     const view = globalThis.visualViewport;
     const vw = Math.min(fit.w, innerWidth, view ? view.width : innerWidth);
     const vh = Math.min(fit.h, innerHeight, view ? view.height : innerHeight);
