@@ -132,7 +132,8 @@ pub fn begin(io: &mut Io, report: Report, root: &str, slug: &str) {
     })
 }
 
-/// The runs folder's lock, waiting a second at most: held while a run is decided or forgotten.
+/// The runs folder's lock (`runs.lock` beside it), waiting a second at most: held while a run is
+/// decided or forgotten.
 fn runs_lock(dir: &std::path::Path) -> Option<std::fs::File> {
     use crate::store::NoFollow;
     let mut options = std::fs::OpenOptions::new();
@@ -142,7 +143,8 @@ fn runs_lock(dir: &std::path::Path) -> Option<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(dir.join("lock")).ok()?;
+    // Beside the folder, so it holds only runs.
+    let file = options.open(dir.with_file_name("runs.lock")).ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         match file.try_lock() {
@@ -182,8 +184,9 @@ mod tests {
 
     #[test]
     fn the_runs_lock_lets_one_call_at_a_time_decide() {
-        let dir = std::env::temp_dir().join(format!("impeccable-runs-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let base = std::env::temp_dir().join(format!("impeccable-runs-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("runs");
         std::fs::create_dir_all(&dir).unwrap();
         let held = runs_lock(&dir).expect("first call takes the lock");
         let started = std::time::Instant::now();
@@ -191,7 +194,8 @@ mod tests {
         assert!(started.elapsed() >= std::time::Duration::from_millis(900));
         drop(held);
         assert!(runs_lock(&dir).is_some(), "free again once the first is done");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "the lock sits beside the runs");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

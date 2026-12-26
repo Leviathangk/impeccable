@@ -975,7 +975,12 @@ fn a_begun_critique_uploads_under_the_id_its_page_waits_for() {
     std::fs::write(dir.join("plan"), "pro 99999999999\n").unwrap();
     std::fs::write(dir.join("sign-in-open"), "1 99999999999\n").unwrap();
     begin();
-    let kept: Vec<_> = std::fs::read_dir(&runs).unwrap().map(|e| e.unwrap().path()).collect();
+    // The runs, not the folder's lock.
+    let kept: Vec<_> = std::fs::read_dir(&runs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
     assert_eq!(kept.len(), 1);
     let id = serde_json::from_slice::<serde_json::Value>(&std::fs::read(&kept[0]).unwrap()).unwrap()["id"]
         .as_str()
