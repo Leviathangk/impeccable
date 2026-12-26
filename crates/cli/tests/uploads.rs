@@ -809,3 +809,22 @@ fn a_sign_in_the_service_never_names_says_sign_in_again_not_settings() {
     assert!(!fixed.contains("Not saved"), "{fixed}");
     assert_eq!(fake.hits("/cli/v1/critiques"), 1);
 }
+
+#[test]
+fn a_sign_in_without_subject_renews_for_design_uploads_too() {
+    let (fake, env, root) = signed_in("subjectless-design");
+    sign_in_without_subject(&fake, &env, &root);
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        r#"{"version":1,"rev":1,"updatedAt":"2026-12-26T00:00:00Z","sharing":{"design":true}}"#,
+    );
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let tokens_before = fake.hits("/oauth/token");
+    let det = run(&env, &root, &["detect", "."]);
+    assert!(matches!(det.status.code(), Some(0 | 2)));
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1, "one renewal through the design consent path");
+    assert_eq!(fake.hits("/cli/v1/design"), 1, "the same detect uploads DESIGN.md once Settings say yes");
+}

@@ -864,11 +864,17 @@ fn ask_in_place_with_budget(
     let Ok(account) = Account::from_env(&io.env) else {
         return false;
     };
+    let Some(login) = Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login) else {
+        return false;
+    };
+    // A subjectless sign-in may learn its subject in this sync, so the identity is read after it:
+    // the same login, with the subject it had or the one it first learned.
+    let before = active_subject_identity(&account);
+    sync_from_server_for_upload(io, &account, root, max_sync_wait);
     let Some(expected) = active_subject_identity(&account) else {
         return false;
     };
-    sync_from_server_for_upload(io, &account, root, max_sync_wait);
-    if active_subject_identity(&account).as_ref() != Some(&expected) {
+    if expected.login != login || before.as_ref().is_some_and(|b| b != &expected) {
         return false;
     }
     if allowed_in_for_identity(
