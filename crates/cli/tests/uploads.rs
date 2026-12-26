@@ -1011,3 +1011,15 @@ fn a_begun_critique_uploads_under_the_id_its_page_waits_for() {
     assert!(out.status.success());
     assert_ne!(fake.record.lock().unwrap().critiques.last().unwrap()["critiqueId"], id.as_str());
 }
+
+#[test]
+fn a_screenshot_job_that_stops_early_still_removes_its_marks_file() {
+    let (_fake, env, root) = signed_in("frame-marks-early-exit");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let id = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
+    let file = account.dir().join(format!("frame-marks-{id}.json"));
+    impeccable_account::store::write_private(&file, br##"{"F1":"#hero"}"##).unwrap();
+    // A login that isn't a number stops the job before anything else.
+    assert!(run(&env, &root, &["critique-frames", id, "not-a-login", "http://127.0.0.1:9/", "Pricing"]).status.success());
+    assert!(!file.exists(), "the marks file must go even when the job stops early");
+}

@@ -503,7 +503,7 @@ fn clear_locked(account: &Account) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("sharing-hint-") || name.starts_with("uploads-") {
+            if name.starts_with("sharing-hint-") || name.starts_with("uploads-") || name.starts_with("frame-marks-") {
                 let _ = std::fs::remove_file(entry.path());
             }
         }

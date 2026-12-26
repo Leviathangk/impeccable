@@ -36,15 +36,17 @@ const SWEEP_JS: &str = r#"(async () => {
 /// The document rect of each mark's element, `[id, x, y, width, height]`, for a selector that
 /// matches exactly one element. The marks arrive as a JSON literal, never as script text, and
 /// this runs in an isolated world, so the page's own scripts can neither see the selectors nor
-/// stand in for the DOM calls. The walk stops at a second match, so a broad selector costs one
-/// pass over the page at most.
+/// stand in for the DOM calls. The walk stops at a second match, and all the marks together
+/// test 200,000 elements at most, so a huge page can't hold the job.
 const MEASURE_JS: &str = r#"((marks) => {
   const out = [];
+  let budget = 200000;
   for (const [id, selector] of marks) {
     let found = null, many = false;
     try {
       const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT);
       for (let el = walk.currentNode; el; el = walk.nextNode()) {
+        if (--budget < 0) return out;
         if (el.matches(selector)) {
           if (found) { many = true; break; }
           found = el;
@@ -134,6 +136,13 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     else {
         return 0;
     };
+    // Taken first, before any other way out, so the marks file never outlives this job.
+    let marks = marks_from_arg(
+        impeccable_account::config::Account::from_env(&io.env)
+            .ok()
+            .and_then(|account| impeccable_account::critiques::take_frame_marks(&account, id))
+            .as_deref(),
+    );
     let Some(login) = args.get(1).and_then(|s| s.parse::<u64>().ok()) else {
         return 0;
     };
@@ -152,8 +161,6 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     };
     let account = session.account().clone();
     drop(session);
-    // Taken before any early return, so the file never outlives this job.
-    let marks = marks_from_arg(impeccable_account::critiques::take_frame_marks(&account, id).as_deref());
     // Pull account Settings before checking the switch so turning screenshots off in Settings
     // stops capture before any browser opens.
     impeccable_account::uploads::sync_from_server_for_upload(
