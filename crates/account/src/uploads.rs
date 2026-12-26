@@ -241,7 +241,7 @@ fn backfill_subject(io: &Io, account: &Account, wait: Duration) -> bool {
     {
         return false;
     }
-    let _ = crate::session::renew_for_upload(io, account, Instant::now(), wait, "critiques-refresh");
+    let _ = crate::session::renew_subject_for_upload(io, account, state.login, Instant::now(), wait);
     active_subject_identity(account).is_some_and(|a| a.login == state.login)
 }
 

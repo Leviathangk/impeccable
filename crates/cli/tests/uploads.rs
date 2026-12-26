@@ -828,3 +828,27 @@ fn a_sign_in_without_subject_renews_for_design_uploads_too() {
     assert_eq!(fake.hits("/oauth/token"), tokens_before + 1, "one renewal through the design consent path");
     assert_eq!(fake.hits("/cli/v1/design"), 1, "the same detect uploads DESIGN.md once Settings say yes");
 }
+
+#[test]
+fn the_subject_renewal_renews_only_the_sign_in_it_was_started_for() {
+    let (fake, env, root) = signed_in("subjectless-bound");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    sign_in_without_subject(&fake, &env, &root);
+    let login = impeccable_account::store::Store::new(&account).state().unwrap().login;
+    let tokens_before = fake.hits("/oauth/token");
+
+    // Started for an earlier sign-in, the renewal leaves this one alone: no token call, no marker.
+    let stale = (login - 1).to_string();
+    assert!(run(&env, &root, &["critiques-refresh", "--subject-for", &stale]).status.success());
+    assert_eq!(fake.hits("/oauth/token"), tokens_before);
+    assert!(impeccable_account::uploads::subjectless(&account));
+    assert!(!impeccable_account::uploads::needs_fresh_sign_in(&account));
+    assert!(!run(&env, &root, &["critiques-refresh", "--subject-for", "x"]).status.success());
+
+    // Started for this one, it renews it and records the subject.
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let own = login.to_string();
+    assert!(run(&env, &root, &["critiques-refresh", "--subject-for", &own]).status.success());
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1);
+    assert!(!impeccable_account::uploads::subjectless(&account));
+}
