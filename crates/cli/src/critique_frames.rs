@@ -34,14 +34,25 @@ const SWEEP_JS: &str = r#"(async () => {
 })()"#;
 
 /// The document rect of each mark's element, `[id, x, y, width, height]`, for a selector that
-/// matches exactly one element. The marks arrive as a JSON literal, never as script text.
+/// matches exactly one element. The marks arrive as a JSON literal, never as script text, and
+/// this runs in an isolated world, so the page's own scripts can neither see the selectors nor
+/// stand in for the DOM calls. The walk stops at a second match, so a broad selector costs one
+/// pass over the page at most.
 const MEASURE_JS: &str = r#"((marks) => {
   const out = [];
   for (const [id, selector] of marks) {
-    let all;
-    try { all = document.querySelectorAll(selector); } catch (e) { continue; }
-    if (all.length !== 1) continue;
-    const r = all[0].getBoundingClientRect();
+    let found = null, many = false;
+    try {
+      const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT);
+      for (let el = walk.currentNode; el; el = walk.nextNode()) {
+        if (el.matches(selector)) {
+          if (found) { many = true; break; }
+          found = el;
+        }
+      }
+    } catch (e) { continue; }
+    if (!found || many) continue;
+    const r = found.getBoundingClientRect();
     out.push([id, r.left + scrollX, r.top + scrollY, r.width, r.height]);
   }
   return out;
@@ -58,7 +69,11 @@ fn marks_from_arg(arg: Option<&str>) -> Vec<(String, String)> {
 
 fn measure(page: &mut impeccable_browser::cdp::Page<'_>, marks: &[(String, String)]) -> Vec<(String, [f64; 4])> {
     let literal = Value::Array(marks.iter().map(|(id, sel)| json!([id, sel])).collect());
-    let Ok(EvalOutcome::Value(Value::Array(rows))) = page.evaluate(&format!("{MEASURE_JS}({literal})")) else {
+    // No isolated world, no boxes: never fall back to the page's own.
+    let Ok(world) = page.create_isolated_world() else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(rows)) = page.evaluate_value_in_world(&world, &format!("{MEASURE_JS}({literal})")) else {
         return Vec::new();
     };
     rows.iter()
@@ -103,9 +118,12 @@ fn boxes(rects: &[(String, [f64; 4])], origin_x: f64, width: u32, height: u32) -
         .collect()
 }
 
+/// The critiqued page, not another state of it: the same origin, path and query (a query can
+/// pick another document, tenant or mode). Only the fragment may differ.
 fn same_page(requested: &url::Url, final_url: &str) -> bool {
-    url::Url::parse(final_url)
-        .is_ok_and(|u| requested.origin() == u.origin() && requested.path() == u.path())
+    url::Url::parse(final_url).is_ok_and(|u| {
+        requested.origin() == u.origin() && requested.path() == u.path() && requested.query() == u.query()
+    })
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
@@ -394,10 +412,13 @@ mod tests {
     }
 
     #[test]
-    fn redirects_must_keep_origin_and_path() {
+    fn redirects_must_keep_origin_path_and_query() {
         let requested = url::Url::parse("https://example.com/pricing?old#one").unwrap();
-        assert!(same_page(&requested, "https://example.com/pricing?new#two"));
+        assert!(same_page(&requested, "https://example.com/pricing?old#two"));
         for other in [
+            "https://example.com/pricing?new#one",
+            "https://example.com/pricing#one",
+            "https://example.com/pricing?old&view=private",
             "https://example.com/login",
             "http://example.com/pricing",
             "https://other.com/pricing",

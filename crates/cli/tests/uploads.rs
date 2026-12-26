@@ -891,7 +891,7 @@ fn critique_screenshots_are_full_page_with_a_box_per_marked_finding() {
     }
     screenshots_on(&env, &root);
     let (page_url, _hits, stop, server) = serve_page(
-        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{margin:0;font:24px sans-serif}#hero{position:absolute;left:40px;top:1800px;width:300px;height:120px;background:#c33}.row{height:40px}</style><div style='height:2600px'><div class=row>a</div><div class=row>b</div></div><div id=hero>Buy</div>",
+        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{margin:0;font:24px sans-serif}#hero{position:absolute;left:40px;top:1800px;width:300px;height:120px;background:#c33}.row{height:40px}</style><div style='height:2600px'><div class=row>a</div><div class=row>b</div></div><div id=hero>Buy</div><script>/* The page's own scripts lie to anything measuring in its world. */Element.prototype.matches=function(){return true};var h=document.getElementById('hero');h.getBoundingClientRect=function(){return {left:0,top:0,width:1,height:1}}</script>",
     );
     std::fs::write(root.join("marked.md"), "# Report\nF1 The buy button sits too low.\nF3 Rows crowd.\n").unwrap();
     let mut meta: serde_json::Value = serde_json::from_str(META).unwrap();

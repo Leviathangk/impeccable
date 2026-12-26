@@ -3724,7 +3724,9 @@ from the bottom (to seven tenths at a time, never below the viewport height)
 until it fits; the height sent is the height kept. When the full-page capture
 fails or never fits, the first screen is taken instead, as a viewport JPEG
 from the top. Failed loads, documents answered with a non-2xx status,
-redirects to another origin or path (query/hash changes are allowed), and
+a page that ends up at another origin, path or query (only the hash may
+change; the stored `url` carries no query, so one added on load drops the
+frame), and
 frames that never fit are dropped. A capture that doesn't reach the bottom
 of the page (the fit or the height cap cut it, or only the first screen was
 taken of a taller page) carries `cut: true` on its attach; otherwise `cut` is
@@ -3740,8 +3742,11 @@ no control characters, the first 24) in the frontmatter as one JSON string and
 drops the rest. The selectors never leave the machine and are not part of the
 upload payload. The worker receives the ids of this report's kind (`F` for a
 critique, which must also appear in the report text as a whole word; `A` for
-an audit, keyed by order), and in the same load as each capture measures every
-selector that matches exactly one element; a capture stitched from an inner
+an audit, keyed by order) in a private file in the account directory, never
+on its command line, and removes it before anything else. In the same load as
+each capture it measures, in an isolated world the page's scripts can't reach,
+every selector that matches exactly one element (the walk stops at a second
+match); a capture stitched from an inner
 scroller's tiles is not measured. Each rect becomes whole pixels in that
 capture (its document x less the capture's left edge), cut to the capture and
 kept when at least 1×1, each id once, at most 24, sent as
