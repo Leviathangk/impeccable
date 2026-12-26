@@ -1416,8 +1416,12 @@ pub(crate) fn run_upload_refresh(args: &[String], io: &mut impeccable_common::Io
         let Ok(lock) = session.store.lock_for(std::time::Duration::ZERO) else {
             return 0;
         };
-        // A sign-in made meanwhile is adopted, not renewed: it was never asked, so it is never
-        // marked. Only this sign-in's own renewal can say the service names no subject.
+        // This renewal belongs to the sign-in it was started for. A sign-in made meanwhile is left
+        // alone: neither renewed nor marked. Only this sign-in's own renewal can say the service
+        // names no subject.
+        if session.store.state().filter(|s| s.signed_in).map(|s| s.login) != Some(login) {
+            return 0;
+        }
         if session.refresh_holding(&lock).is_ok()
             && session.state.login == login
             && !session
