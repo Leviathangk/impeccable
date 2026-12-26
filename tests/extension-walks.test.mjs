@@ -6185,14 +6185,17 @@ describe('walk glow', () => {
 // Only a real Chrome lays the badge out. Catches a question that runs off a narrow page and takes No, Yes and Stop with it, and
 // a Yes taken for a question the person could not read whole.
 describe('walk badge on a narrow page', () => {
-  it('asks a question it can show whole, and leaves a longer one to the panel', async () => {
+  it('asks a question whole, wrapped on a phone, and leaves one too long for the screen to the panel', async () => {
     const { badgeInPage, badgeState } = await import('../extension/walks/badge.js');
     const { default: puppeteer } = await import('puppeteer');
     const browser = await puppeteer.launch({ headless: true, pipe: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
     try {
-      const open = async (what, w = 390) => {
+      const open = async (what, w = 390, h = 844, wider = false) => {
         const page = await browser.newPage();
-        await page.setViewport({ width: w, height: 844 });
+        await page.setViewport({ width: w, height: h, isMobile: true });
+        // A phone's page, and one laid out wider than its screen (a table, a wide image): `innerWidth` is then the layout's,
+        // not the screen's.
+        await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">${wider ? '<div style="width:700px;height:10px"></div>' : ''}`);
         await page.evaluate((source) => {
           const attach = Element.prototype.attachShadow;
           const roots = [];
@@ -6206,12 +6209,15 @@ describe('walk badge on a narrow page', () => {
             const { left, right, top, bottom } = button.getBoundingClientRect();
             const box = pill().getBoundingClientRect();
             const inside = left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
-            return { says: button.textContent, left, right, top, bottom, on: inside && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight };
+            // On screen: what shows, which on a phone can be narrower than the page's layout (`innerWidth`).
+            const shows = globalThis.visualViewport ?? { offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight };
+            return { says: button.textContent, left, right, top, bottom, on: inside && left >= shows.offsetLeft && top >= shows.offsetTop && right <= shows.offsetLeft + shows.width && bottom <= shows.offsetTop + shows.height };
           });
           globalThis.pillBox = () => { const { left, right, top, bottom } = pill().getBoundingClientRect(); return { left, right, top, bottom }; };
         }, String(badgeInPage));
+        // `fit` is the tab's own size (badge.js push), a desktop window's on a phone journey, never the phone's.
         const ask = (width, question = what, panelOpen = false) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
-          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what: question } }, panelOpen), fit: { w: width, h: 844 } });
+          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what: question } }, panelOpen), fit: { w: width, h: 1180 } });
         await ask(w);
         const where = () => page.evaluate(() => globalThis.where());
         const press = async (box) => { await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
@@ -6239,22 +6245,34 @@ describe('walk badge on a narrow page', () => {
       assert.deepEqual(await whole.press(at[2]), ['no', 'yes', 'stop']);
       await whole.page.close();
 
-      for (const what of ['Delete the to-do “Buy oat milk and bread”', 'Place the order '.repeat(12), 'x'.repeat(200)]) {
-        const long = await open(what);
-        const [stop, ...others] = await long.where();
-        assert.deepEqual([stop.on, others], [true, []], `only Stop is offered: ${what}`);
-        assert.ok(!(await long.says()).includes(what.slice(0, 6)), 'no part of a question it cannot show whole');
-        await new Promise((resolve) => { setTimeout(resolve, 800); });
-        const box = await long.page.evaluate(() => globalThis.pillBox());
-        for (let x = box.left + 4; x < stop.left; x += 12) await long.press({ left: x, right: x, top: box.top, bottom: box.bottom });
-        for (const key of ['Tab', 'Enter', 'Space']) await long.page.keyboard.press(key);
-        assert.ok(!(await long.page.evaluate(() => globalThis.pressed)).some((word) => word !== 'stop'), 'nothing on it is a Yes');
+      // Too wide for one line on a phone: it wraps, the question whole and No, Yes and Stop on screen, and a Yes counts
+      // (on a phone journey Yes ran off the right edge, past reach). Down to 320, and on a page laid out wider
+      // than the screen.
+      for (const [what, w, wider] of [['Delete the to-do “Buy oat milk and bread”', 390], ['Place the order '.repeat(12), 390], ['x'.repeat(200), 390], ['Delete the to-do “Buy oat milk and bread”', 320], ['Delete the to-do “Buy oat milk and bread”', 390, true]]) {
+        const long = await open(what, w, 844, wider);
+        const on = await long.where();
+        assert.deepEqual(on.map(({ says, on: shown }) => [says, shown]), [['No', true], ['Yes', true], ['Stop', true]], `${w}${wider ? ' wider' : ''}: ${what}`);
+        assert.ok((await long.says()).replace(/\s+/g, '').includes(what.replace(/\s+/g, '')), 'the question whole');
+        assert.deepEqual(await long.pressYes(), ['yes']);
         await long.page.close();
       }
 
+      // A short question puts the badge by the right edge; the next, longer one that fits wrapped is measured from the left
+      // edge, never in the narrow width the last one left it, so it keeps its Yes (Greptile on this PR).
+      const after = await open('Pay $12', 320);
+      await after.ask(1180, 'Delete the to-do “Buy oat milk and bread”');
+      // Wrapped, it takes the whole room the screen gives (its width less 32), never the narrower width the last one left it.
+      const wrapped = await after.page.evaluate(() => globalThis.pillBox());
+      assert.equal(Math.round(wrapped.right - wrapped.left), 320 - 32, 'a wrapped question takes the whole room');
+      assert.deepEqual((await after.where()).map(({ says, on: shown }) => [says, shown]), [['No', true], ['Yes', true], ['Stop', true]], 'a longer question after a short one');
+      assert.deepEqual(await after.pressYes(), ['yes']);
+      await after.page.close();
+
+      // Too long for the screen even wrapped: only Stop, and none of the question, so nothing on it is a Yes.
+      const tooLong = 'Delete the to-do “Buy oat milk and bread” '.repeat(40);
       // It says how to reach the panel only while that is closed, and Stop keeps its place beside either line.
       for (const w of [280, 320, 390]) {
-        const told = await open('Delete the to-do “Buy oat milk and bread”', w);
+        const told = await open(tooLong, w, 480);
         for (const [panelOpen, line] of [[false, 'Click the Impeccable icon to answer'], [true, 'Read in panel']]) {
           await told.ask(w, undefined, panelOpen);
           assert.ok((await told.says()).includes(line), line);
@@ -6262,10 +6280,20 @@ describe('walk badge on a narrow page', () => {
         }
         await told.page.close();
       }
+      const long = await open(tooLong, 320, 480);
+      const [stop, ...others] = await long.where();
+      assert.deepEqual([stop.on, others], [true, []], 'only Stop is offered');
+      assert.ok(!(await long.says()).includes(tooLong.slice(0, 6)), 'no part of a question it cannot show whole');
+      await new Promise((resolve) => { setTimeout(resolve, 800); });
+      const box = await long.page.evaluate(() => globalThis.pillBox());
+      for (let x = box.left + 4; x < stop.left; x += 12) await long.press({ left: x, right: x, top: box.top, bottom: box.bottom });
+      for (const key of ['Tab', 'Enter', 'Space']) await long.page.keyboard.press(key);
+      assert.ok(!(await long.page.evaluate(() => globalThis.pressed)).some((word) => word !== 'stop'), 'nothing on it is a Yes');
+      await long.page.close();
 
       // Room for it later: still the panel's. The next question is asked here again.
-      const grown = await open('Delete the to-do “Buy oat milk and bread”');
-      await grown.page.setViewport({ width: 900, height: 844 });
+      const grown = await open(tooLong, 320, 480);
+      await grown.page.setViewport({ width: 900, height: 844, isMobile: true });
       await grown.ask(900);
       assert.deepEqual((await grown.where()).map(({ says }) => says), ['Stop']);
       await grown.ask(900, 'Delete the to-do “Water the plants”');
