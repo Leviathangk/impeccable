@@ -553,8 +553,9 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         return not_saved(crate::uploads::sign_in_again(&io.env));
     }
     if crate::uploads::subjectless(&signed_in.0) {
-        // The renewal that learns the subject didn't finish in time; it carries on.
-        return not_saved("your sign-in is still being renewed; save the critique again");
+        // The renewal that learns the subject timed out (it carries on) or failed (no marker is
+        // set, so the next save tries again). Either way, saving again is the step.
+        return not_saved("your sign-in couldn't be renewed in time; save the critique again to retry");
     }
     if !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, root) {
         let on_cmd = crate::next_step::command(&io.env, "critiques on");
