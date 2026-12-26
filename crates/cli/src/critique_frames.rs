@@ -44,8 +44,9 @@ const MEASURE_JS: &str = r#"((marks) => {
   let budget = 200000;
   const end = performance.now() + 2000;
   for (const [id, selector] of marks) {
-    // A relational :has() can cost a scan of the page per element, so it is never measured.
-    if (/:has\s*\(/i.test(selector)) continue;
+    // A relational :has() can cost a scan of the page per element, so it is never measured, and
+    // nor is a selector with an escape, which could spell :has() another way.
+    if (/:has\s*\(/i.test(selector) || selector.includes('\\')) continue;
     let found = null, many = false;
     try {
       const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT);
