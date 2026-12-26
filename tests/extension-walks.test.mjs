@@ -6257,6 +6257,17 @@ describe('walk badge on a narrow page', () => {
         await long.page.close();
       }
 
+      // A short question puts the badge by the right edge; the next, longer one that fits wrapped is measured from the left
+      // edge, never in the narrow width the last one left it, so it keeps its Yes (Greptile on this PR).
+      const after = await open('Pay $12', 320);
+      await after.ask(1180, 'Delete the to-do “Buy oat milk and bread”');
+      // Wrapped, it takes the whole room the screen gives (its width less 32), never the narrower width the last one left it.
+      const wrapped = await after.page.evaluate(() => globalThis.pillBox());
+      assert.equal(Math.round(wrapped.right - wrapped.left), 320 - 32, 'a wrapped question takes the whole room');
+      assert.deepEqual((await after.where()).map(({ says, on: shown }) => [says, shown]), [['No', true], ['Yes', true], ['Stop', true]], 'a longer question after a short one');
+      assert.deepEqual(await after.pressYes(), ['yes']);
+      await after.page.close();
+
       // Too long for the screen even wrapped: only Stop, and none of the question, so nothing on it is a Yes.
       const tooLong = 'Delete the to-do “Buy oat milk and bread” '.repeat(40);
       // It says how to reach the panel only while that is closed, and Stop keeps its place beside either line.

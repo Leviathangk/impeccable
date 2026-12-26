@@ -174,6 +174,13 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     // screen; only one too long for the screen even then is the side panel's to ask, from then on. One asked here is
     // never cut short: should it grow, it runs off the screen, and a Yes no longer counts (`seen`).
     const room = vw - 32;
+    // Measured from the left edge: a host still where the last question put it (near the right) lays its pill out in only
+    // the width left of it, so a question that fits would measure wrapped and taller, and could lose its Yes to the panel.
+    host.style.transform = 'none';
+    host.style.right = 'auto';
+    host.style.bottom = 'auto';
+    host.style.left = '0px';
+    host.style.top = '0px';
     pill.dataset.wrap = 'no';
     pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : go === 'yes' ? 'none' : `${room}px`;
     say(false);
@@ -192,9 +199,6 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     spot = pill.dataset.signin === 'yes'
       ? { left: ox + Math.max(8, Math.round((vw - box.width) / 2)), top: oy + 18 }
       : { left: ox + Math.max(8, vw - box.width - 16), top: oy + Math.max(8, vh - box.height - 16) };
-    host.style.transform = 'none';
-    host.style.right = 'auto';
-    host.style.bottom = 'auto';
     host.style.left = `${spot.left}px`;
     host.style.top = `${spot.top}px`;
   };
