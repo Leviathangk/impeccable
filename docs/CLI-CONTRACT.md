@@ -3746,7 +3746,8 @@ an audit, keyed by order) in a private file in the account directory, never
 on its command line, and removes it before anything else. In the same load as
 each capture it measures, in an isolated world the page's scripts can't reach,
 every selector that matches exactly one element (the walk stops at a second
-match, and all the marks together test 200,000 elements at most); a sign-out
+match, all the marks together test 200,000 elements and spend two seconds at
+most, and a selector using `:has()` is skipped); a sign-out
 removes any marks file left behind; a capture stitched from an inner
 scroller's tiles is not measured. Each rect becomes whole pixels in that
 capture (its document x less the capture's left edge), cut to the capture and

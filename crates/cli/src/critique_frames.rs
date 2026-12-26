@@ -36,17 +36,21 @@ const SWEEP_JS: &str = r#"(async () => {
 /// The document rect of each mark's element, `[id, x, y, width, height]`, for a selector that
 /// matches exactly one element. The marks arrive as a JSON literal, never as script text, and
 /// this runs in an isolated world, so the page's own scripts can neither see the selectors nor
-/// stand in for the DOM calls. The walk stops at a second match, and all the marks together
-/// test 200,000 elements at most, so a huge page can't hold the job.
+/// stand in for the DOM calls. The walk stops at a second match; all the marks together test
+/// 200,000 elements and spend two seconds at most, and `:has()` is skipped, so a huge page or a
+/// costly selector can't hold the job.
 const MEASURE_JS: &str = r#"((marks) => {
   const out = [];
   let budget = 200000;
+  const end = performance.now() + 2000;
   for (const [id, selector] of marks) {
+    // A relational :has() can cost a scan of the page per element, so it is never measured.
+    if (/:has\s*\(/i.test(selector)) continue;
     let found = null, many = false;
     try {
       const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT);
       for (let el = walk.currentNode; el; el = walk.nextNode()) {
-        if (--budget < 0) return out;
+        if (--budget < 0 || performance.now() > end) return out;
         if (el.matches(selector)) {
           if (found) { many = true; break; }
           found = el;
