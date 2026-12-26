@@ -913,7 +913,9 @@ function confirmingControl(at, enter = false, wide = false) {
 `);
     if (el.closest && el.closest(control) === el) {
       if (wide && said.length === 0 && (tag === "button" || el.getAttribute("role") === "button" || tag === "input" && /^(?:submit|button|image)$/.test(type))) {
-        const shown = [raw[1], raw[0], raw[2], raw[3]].map((s) => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80)).filter((s) => s.length > 0);
+        const Seg = globalThis.Intl?.Segmenter;
+        const cut = (s) => (Seg ? [...new Seg().segment(s)].map((g) => g.segment) : Array.from(s)).slice(0, 80).join("");
+        const shown = [raw[1], raw[0], raw[2], raw[3]].map((s) => cut(s.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]+/gu, " ").replace(/\s+/g, " ").trim())).filter((s) => s.length > 0);
         return shown.length > 0 ? shown[0] : "";
       }
       break;
@@ -6721,4 +6723,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = 'beaf9ed41eed5652';
+export const HASH = '580a1c0bc5181123';
