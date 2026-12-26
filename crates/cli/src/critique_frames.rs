@@ -47,7 +47,7 @@ const MEASURE_JS: &str = r#"((marks) => {
   return out;
 })"#;
 
-/// The worker's fifth argument: the report's marks, `{"F1": ".hero h1"}`, re-checked here.
+/// The report's marks the saved critique left for this job, `{"F1": ".hero h1"}`, re-checked here.
 fn marks_from_arg(arg: Option<&str>) -> Vec<(String, String)> {
     let parsed = arg.and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
     impeccable_context::critique_storage::clean_marks(&parsed)
@@ -134,6 +134,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     };
     let account = session.account().clone();
     drop(session);
+    // Taken before any early return, so the file never outlives this job.
+    let marks = marks_from_arg(impeccable_account::critiques::take_frame_marks(&account, id).as_deref());
     // Pull account Settings before checking the switch so turning screenshots off in Settings
     // stops capture before any browser opens.
     impeccable_account::uploads::sync_from_server_for_upload(
@@ -154,7 +156,6 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let Ok(mut browser) = Browser::launch_until(&exe, &[], no_sandbox, deadline) else {
         return 0;
     };
-    let marks = marks_from_arg(args.get(4).map(String::as_str));
     let mut frames = Vec::new();
     for (viewport, width, height) in [("desktop", 1440, 900), ("phone", 390, 844)] {
         if Instant::now() >= deadline {

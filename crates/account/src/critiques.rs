@@ -486,6 +486,23 @@ pub(crate) fn send(
     Err(Stop::Slow)
 }
 
+fn frame_marks_path(account: &Account, critique_id: &str) -> std::path::PathBuf {
+    account.dir().join(format!("frame-marks-{critique_id}.json"))
+}
+
+/// The marks a saved critique left for its screenshot worker, read once: the file is removed
+/// whether or not the worker goes on to capture. `None` when there are none.
+pub fn take_frame_marks(account: &Account, critique_id: &str) -> Option<String> {
+    // The worker's own id rule: 36 hex digits and dashes, so the name can't leave the folder.
+    if critique_id.len() != 36 || !critique_id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+        return None;
+    }
+    let path = frame_marks_path(account, critique_id);
+    let bytes = crate::store::read_private(&path).ok().flatten();
+    let _ = std::fs::remove_file(&path);
+    String::from_utf8(bytes?).ok()
+}
+
 /// The saved report's `marks` for the screenshot worker, as JSON: only ids of this kind of
 /// report (`F` for a critique, which must also appear in its text; `A` for an audit, keyed by
 /// order), with selectors the storage step already checked. `{}` when there are none.
@@ -642,9 +659,15 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
             });
             if let Some(url) = valid_url {
                 if crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, root) {
+                    // The marks' selectors go to the worker in a private file, never on its
+                    // command line, where other people on this machine could read them.
+                    let marks = marks_arg(snapshot, report);
+                    if marks != "{}" {
+                        let _ = crate::store::write_private(&frame_marks_path(&signed_in.0, &critique_id), marks.as_bytes());
+                    }
                     impeccable_common::proc::spawn_refresh_args(
                         io, project_root(snapshot).unwrap_or(&io.cwd), "critique-frames",
-                        &[&critique_id, &login.to_string(), url, &label, &marks_arg(snapshot, report)],
+                        &[&critique_id, &login.to_string(), url, &label],
                     );
                 }
             }

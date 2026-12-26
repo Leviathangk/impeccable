@@ -919,6 +919,14 @@ fn critique_screenshots_are_full_page_with_a_box_per_marked_finding() {
     let phone = captures.iter().find(|c| c["viewport"] == "phone").unwrap();
     assert_eq!(phone["marks"][0]["id"], "F1", "{phone}");
     assert_eq!(phone["marks"].as_array().unwrap().len(), 1);
+    // The selectors reached the worker in a private file it removed, never on its command line.
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let left: Vec<_> = std::fs::read_dir(account.dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("frame-marks-"))
+        .collect();
+    assert!(left.is_empty(), "the marks file must not outlive the job: {left:?}");
 
     // A service that refuses the marks still gets the screenshots, without them.
     fake.knobs.lock().unwrap().refuse_marks = true;
