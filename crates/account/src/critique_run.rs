@@ -106,22 +106,19 @@ pub fn begin(io: &mut Io, report: Report, root: &str, slug: &str) {
             if crate::store::private_dir(&account.dir()).is_err() || crate::store::private_dir(dir).is_err() {
                 return;
             }
-            let kept = json!({"id": id, "at": crate::session::now()}).to_string();
-            match keep_first(&path, &kept) {
-                Kept::Ours => id,
-                // Another call for the same report got there first: its id, its open page.
-                Kept::Theirs => match begun(&account, login, report, root, slug) {
-                    Some(theirs) => {
-                        let Some(url) = page(&account, &theirs) else { return };
-                        io.out(&format!("This {}'s page fills in when the report is saved: {url}\n", kind(report)));
-                        return;
-                    }
-                    // What was there had gone stale: this run takes the place.
-                    None if crate::store::write_private(&path, kept.as_bytes()).is_ok() => id,
-                    None => return,
-                },
-                Kept::Failed => return,
+            // One call at a time decides a report's run, so two overlapping calls never both
+            // mint and open an id, and a stale run is replaced once.
+            let Some(_lock) = runs_lock(dir) else { return };
+            if let Some(theirs) = begun(&account, login, report, root, slug) {
+                let Some(url) = page(&account, &theirs) else { return };
+                io.out(&format!("This {}'s page fills in when the report is saved: {url}\n", kind(report)));
+                return;
             }
+            let kept = json!({"id": id, "at": crate::session::now()}).to_string();
+            if crate::store::write_private(&path, kept.as_bytes()).is_err() {
+                return;
+            }
+            id
         }
     };
     // A service with no account pages here (a development one) still gets the id.
@@ -135,27 +132,26 @@ pub fn begin(io: &mut Io, report: Report, root: &str, slug: &str) {
     })
 }
 
-enum Kept {
-    Ours,
-    Theirs,
-    Failed,
-}
-
-/// Writes `kept` to `path` only when nothing is there yet, so two overlapping calls for one
-/// report never both mint and open an id: the private file is written aside, then linked into
-/// place, which fails when another call's file is already there.
-fn keep_first(path: &std::path::Path, kept: &str) -> Kept {
-    let Some(name) = path.file_name() else { return Kept::Failed };
-    let aside = path.with_file_name(format!(".{}.{}", name.to_string_lossy(), std::process::id()));
-    if crate::store::write_private(&aside, kept.as_bytes()).is_err() {
-        return Kept::Failed;
+/// The runs folder's lock, waiting a second at most: held while a run is decided or forgotten.
+fn runs_lock(dir: &std::path::Path) -> Option<std::fs::File> {
+    use crate::store::NoFollow;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false).no_follow();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    let linked = std::fs::hard_link(&aside, path);
-    let _ = std::fs::remove_file(&aside);
-    match linked {
-        Ok(()) => Kept::Ours,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Kept::Theirs,
-        Err(_) => Kept::Failed,
+    let file = options.open(dir.join("lock")).ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -172,8 +168,11 @@ pub(crate) fn begun(account: &Account, login: u64, report: Report, root: &str, s
 
 /// Forgets the begun id once the service has the report under it.
 pub(crate) fn finish(account: &Account, login: u64, report: Report, root: &str, slug: &str, id: &str) {
+    let path = file(account, login, report, root, slug);
+    let Some(_lock) = path.parent().and_then(runs_lock) else { return };
+    // Checked under the lock, so a run begun meanwhile is never the one removed.
     if begun(account, login, report, root, slug).as_deref() == Some(id) {
-        let _ = std::fs::remove_file(file(account, login, report, root, slug));
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -182,16 +181,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_first_of_two_overlapping_calls_keeps_its_id() {
-        let dir = std::env::temp_dir().join(format!("impeccable-keep-first-{}", std::process::id()));
+    fn the_runs_lock_lets_one_call_at_a_time_decide() {
+        let dir = std::env::temp_dir().join(format!("impeccable-runs-lock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("run.json");
-        assert!(matches!(keep_first(&path, r#"{"id":"a"}"#), Kept::Ours));
-        assert!(matches!(keep_first(&path, r#"{"id":"b"}"#), Kept::Theirs));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"id":"a"}"#);
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left.len(), 1, "no file written aside is left: {left:?}");
+        let held = runs_lock(&dir).expect("first call takes the lock");
+        let started = std::time::Instant::now();
+        assert!(runs_lock(&dir).is_none(), "a second call waits, then gives up");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(900));
+        drop(held);
+        assert!(runs_lock(&dir).is_some(), "free again once the first is done");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
