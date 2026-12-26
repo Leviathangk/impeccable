@@ -66,6 +66,10 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
     if !crate::uploads::ask_in_place(io, crate::uploads::Kind::Prototypes, Some(root), quiet) {
         return None;
     }
+    let signed_in = match crate::critiques::after_sync(signed_in) {
+        Ok(signed_in) => signed_in,
+        Err(stop) => return stopped(stop, &relogin(&io.env)),
+    };
     // Start the upload budget after any interactive terminal prompt and Settings sync finish.
     let started = Instant::now();
     let mut body = body(session_id, root, target, variants, accepted_at)?;

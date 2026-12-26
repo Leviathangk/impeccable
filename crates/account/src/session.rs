@@ -1402,6 +1402,30 @@ pub(crate) fn run_upload_refresh(args: &[String], io: &mut impeccable_common::Io
     else {
         return 0;
     };
+    // A sign-in saved by an older CLI names no account subject, and every upload fails closed
+    // without one. Renew it once, live token or not, so the token response's `sub` is recorded
+    //. Only a renewal that completed and still named no subject is remembered, so a
+    // network failure or a busy lock tries again on the next upload.
+    let subjectless = !session
+        .state
+        .subject
+        .as_deref()
+        .is_some_and(crate::uploads::is_valid_subject);
+    if subjectless && !crate::uploads::subject_unknown(&account, session.state.login) {
+        let Ok(lock) = session.store.lock_for(std::time::Duration::ZERO) else {
+            return 0;
+        };
+        if session.refresh_holding(&lock).is_ok()
+            && !session
+                .state
+                .subject
+                .as_deref()
+                .is_some_and(crate::uploads::is_valid_subject)
+        {
+            crate::uploads::mark_subject_unknown(&account, session.state.login);
+        }
+        return 0;
+    }
     let _ = session.access_token_within(std::time::Duration::ZERO);
     0
 }
