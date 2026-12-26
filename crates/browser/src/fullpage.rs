@@ -638,6 +638,7 @@ fn capture_with(
                     document_height,
                     method: method::STITCHED,
                     origin_x: geometry.capture_origin_x(),
+                    inner_scroller: true,
                 });
             }
         }
@@ -671,6 +672,7 @@ fn capture_with(
                         document_height,
                         method: method::STITCHED,
                         origin_x: geometry.capture_origin_x(),
+                        inner_scroller: false,
                     });
                 }
             }
@@ -683,6 +685,7 @@ fn capture_with(
         document_height,
         method: method::BEYOND_VIEWPORT,
         origin_x: geometry.capture_origin_x(),
+        inner_scroller: false,
     };
     let vh = geometry.viewport_height;
     if height < 3.0 * vh {

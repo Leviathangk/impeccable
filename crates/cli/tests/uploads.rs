@@ -871,6 +871,17 @@ fn screenshots_on(env: &HashMap<String, String>, root: &Path) -> impeccable_acco
     account
 }
 
+/// The browser the detached screenshot worker finds, from this test's own environment. Chrome
+/// on Windows also needs its profile folders to start.
+fn with_browser_env(env: &mut HashMap<String, String>) {
+    for key in ["IMPECCABLE_BROWSER", "PUPPETEER_EXECUTABLE_PATH", "CHROME_PATH", "PUPPETEER_DANGEROUS_NO_SANDBOX",
+        "LOCALAPPDATA", "APPDATA", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(v) = std::env::var(key) {
+            env.insert(key.into(), v);
+        }
+    }
+}
+
 fn wait_for_captures(fake: &Fake, n: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     while std::time::Instant::now() < deadline && fake.record.lock().unwrap().captures.len() < n {
@@ -884,7 +895,8 @@ fn wait_for_captures(fake: &Fake, n: usize) {
 #[test]
 fn critique_screenshots_are_full_page_with_a_box_per_marked_finding() {
     use std::sync::atomic::Ordering;
-    let (fake, env, root) = signed_in("uploads-full-page-marks");
+    let (fake, mut env, root) = signed_in("uploads-full-page-marks");
+    with_browser_env(&mut env);
     if impeccable_browser::discovery::find_browser(&env).is_err() {
         eprintln!("no browser: skipped");
         return;
@@ -896,7 +908,7 @@ fn critique_screenshots_are_full_page_with_a_box_per_marked_finding() {
     std::fs::write(root.join("marked.md"), "# Report\nF1 The buy button sits too low.\nF3 Rows crowd.\n").unwrap();
     let mut meta: serde_json::Value = serde_json::from_str(META).unwrap();
     meta["url"] = page_url.into();
-    meta["marks"] = serde_json::json!({"F1": "#hero", "F2": "#nope", "F3": ".row", "F7": "#hero"});
+    meta["marks"] = serde_json::json!({"F1": ":scope > body > #hero", "F2": "#nope", "F3": ".row", "F7": "#hero"});
     let save = |meta: &serde_json::Value| {
         let out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "marked.md"])
             .env("IMPECCABLE_CRITIQUE_META", meta.to_string())

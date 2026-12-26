@@ -3756,11 +3756,13 @@ kept when at least 1×1, each id once, at most 24, sent as
 refuses with 400 while it carries marks is sent once more without them.
 
 **Begun runs.** For a signed-in person whose `context` would print `PLAN: pro`
-or `PLAN: team`, with critique sync on, critique uploads allowed for the
-project and the service taking critiques, `critique-storage slug <target>`
+or `PLAN: team`, with critique sync on, saved reports on for the project, a
+sign-in that can write critiques, critique uploads allowed for the project and
+the service taking critiques, `critique-storage slug <target>`
 (and `audit-storage slug`) also mints a random v4 UUID and keeps it in the
 account directory (`runs/`, keyed by sign-in, report kind, project root and
-slug, never in the project). Where the service has account pages it prints
+slug, never in the project). Two overlapping calls for one report keep the
+first call's id; the second prints that id's address and opens nothing. Where the service has account pages it prints
 one more stdout line after the slug with `<home>/-/critiques?run=<id>`, and
 opens it in the browser unless `IMPECCABLE_NO_BROWSER`, `CI`,
 `IMPECCABLE_QUESTION_DISABLED`, `SSH_CONNECTION` or `SSH_TTY` is set (and,

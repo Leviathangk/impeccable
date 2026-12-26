@@ -76,7 +76,11 @@ fn uploading_pro(io: &Io, root: &str) -> Option<(Account, u64)> {
     // The same files `context`'s `PLAN:` line reads, sign-in offered included.
     crate::plan_hint::at_boot(io)?;
     let root_path = std::path::Path::new(root);
-    if !crate::critiques::enabled(io)
+    // A page opened for a report that will never upload would wait for ever: the project keeps
+    // no saved reports, or this sign-in can't write critiques.
+    if !impeccable_context::critique_storage::report_settings(root).enabled
+        || !state.scopes.iter().any(|s| s == crate::oauth::CRITIQUES_SCOPE)
+        || !crate::critiques::enabled(io)
         || !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, Some(root_path))
         || !crate::critiques::uploads_offered_for(&account)
     {
@@ -103,10 +107,21 @@ pub fn begin(io: &mut Io, report: Report, root: &str, slug: &str) {
                 return;
             }
             let kept = json!({"id": id, "at": crate::session::now()}).to_string();
-            if crate::store::write_private(&path, kept.as_bytes()).is_err() {
-                return;
+            match keep_first(&path, &kept) {
+                Kept::Ours => id,
+                // Another call for the same report got there first: its id, its open page.
+                Kept::Theirs => match begun(&account, login, report, root, slug) {
+                    Some(theirs) => {
+                        let Some(url) = page(&account, &theirs) else { return };
+                        io.out(&format!("This {}'s page fills in when the report is saved: {url}\n", kind(report)));
+                        return;
+                    }
+                    // What was there had gone stale: this run takes the place.
+                    None if crate::store::write_private(&path, kept.as_bytes()).is_ok() => id,
+                    None => return,
+                },
+                Kept::Failed => return,
             }
-            id
         }
     };
     // A service with no account pages here (a development one) still gets the id.
@@ -118,6 +133,30 @@ pub fn begin(io: &mut Io, report: Report, root: &str, slug: &str) {
     } else {
         format!("This {what}'s page fills in when the report is saved: {url}\n")
     })
+}
+
+enum Kept {
+    Ours,
+    Theirs,
+    Failed,
+}
+
+/// Writes `kept` to `path` only when nothing is there yet, so two overlapping calls for one
+/// report never both mint and open an id: the private file is written aside, then linked into
+/// place, which fails when another call's file is already there.
+fn keep_first(path: &std::path::Path, kept: &str) -> Kept {
+    let Some(name) = path.file_name() else { return Kept::Failed };
+    let aside = path.with_file_name(format!(".{}.{}", name.to_string_lossy(), std::process::id()));
+    if crate::store::write_private(&aside, kept.as_bytes()).is_err() {
+        return Kept::Failed;
+    }
+    let linked = std::fs::hard_link(&aside, path);
+    let _ = std::fs::remove_file(&aside);
+    match linked {
+        Ok(()) => Kept::Ours,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Kept::Theirs,
+        Err(_) => Kept::Failed,
+    }
 }
 
 /// The id begun for this report, if one was begun for the same sign-in, project and target
@@ -141,6 +180,20 @@ pub(crate) fn finish(account: &Account, login: u64, report: Report, root: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_of_two_overlapping_calls_keeps_its_id() {
+        let dir = std::env::temp_dir().join(format!("impeccable-keep-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("run.json");
+        assert!(matches!(keep_first(&path, r#"{"id":"a"}"#), Kept::Ours));
+        assert!(matches!(keep_first(&path, r#"{"id":"b"}"#), Kept::Theirs));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"id":"a"}"#);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no file written aside is left: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ids_are_lowercase_v4_uuids() {

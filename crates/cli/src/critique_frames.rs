@@ -48,12 +48,15 @@ const MEASURE_JS: &str = r#"((marks) => {
     // is a selector with an escape or a comment, either of which could spell it another way.
     const plain = selector.toLowerCase();
     if (plain.includes(':has') || plain.includes('\\') || plain.includes('/*')) continue;
+    // Tested one element at a time, `:scope` would mean that element; asked of the document,
+    // as the report means it, it is the root.
+    const asked = selector.replace(/:scope\b/gi, ':root');
     let found = null, many = false;
     try {
       const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT);
       for (let el = walk.currentNode; el; el = walk.nextNode()) {
         if (--budget < 0 || performance.now() > end) return out;
-        if (el.matches(selector)) {
+        if (el.matches(asked)) {
           if (found) { many = true; break; }
           found = el;
         }
@@ -237,8 +240,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             let frame = match full {
                 Some((shot, bytes, kept)) => {
                     // Boxes from this same load, so they sit where the pixels are. A capture
-                    // stitched from an inner scroller's tiles has no single document to measure.
-                    let rects = if marks.is_empty() || shot.method == impeccable_browser::fullpage::method::STITCHED {
+                    // stitched from an inner scroller's tiles has no single document to measure;
+                    // a document stitched from viewport tiles keeps document coordinates.
+                    let rects = if marks.is_empty() || shot.inner_scroller {
                         Vec::new()
                     } else {
                         measure(&mut page, &marks)
