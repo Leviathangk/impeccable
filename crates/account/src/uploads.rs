@@ -80,7 +80,7 @@ impl Kind {
         match self {
             Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name and key, each time it changes.",
             Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name and key, the branch, the commit and the pull request number.",
-            Kind::Screenshots => "After a saved critique of a web page: a desktop and a phone screenshot of that page, localhost included, taken by a browser on this machine.",
+            Kind::Screenshots => "After a saved critique of a web page: a full-page desktop and phone screenshot of that page, localhost included, taken by a browser on this machine.",
             Kind::Prototypes => "Each prototype you accept: its target path, how many variants it had, when, and the repository's key.",
             Kind::Setup => "Once a day: this device's id, its OS, the CLI, engine and skill versions, and which agents have Impeccable's hooks, MCP servers and instructions.",
         }
@@ -100,7 +100,7 @@ impl Kind {
         match self {
             Kind::Design => "Save your DESIGN.md to your Impeccable account when it changes?",
             Kind::Critiques => "Save your critique and audit reports to your Impeccable account?",
-            Kind::Screenshots => "Attach desktop and phone screenshots to your saved web critiques?",
+            Kind::Screenshots => "Attach full-page desktop and phone screenshots to your saved web critiques?",
             Kind::Prototypes => "Record accepted prototypes in your Impeccable account?",
             Kind::Setup => "Report this machine's installed Impeccable setup once a day to your account?",
         }
@@ -503,7 +503,7 @@ fn clear_locked(account: &Account) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("sharing-hint-") || name.starts_with("uploads-") {
+            if name.starts_with("sharing-hint-") || name.starts_with("uploads-") || name.starts_with("frame-marks-") {
                 let _ = std::fs::remove_file(entry.path());
             }
         }

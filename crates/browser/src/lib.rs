@@ -517,6 +517,10 @@ pub struct Screenshot {
     /// overflow, or, when [`fullpage::MAX_SCREENSHOT_WIDTH`] cuts it, as far
     /// left as keeps the viewport in the image.
     pub origin_x: f64,
+    /// Stitched from an inner page scroller's tiles, so the image is not the
+    /// document's own coordinate space: element rects measured on the
+    /// document don't line up with it.
+    pub inner_scroller: bool,
 }
 
 /// What [`detect_url_evidence`] should capture beyond the findings.

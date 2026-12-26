@@ -11,6 +11,7 @@ extern crate self as impeccable_account;
 mod test_fake;
 
 pub mod config;
+pub mod critique_run;
 pub mod critiques;
 pub mod design_file;
 mod design_read;

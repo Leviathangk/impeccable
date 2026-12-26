@@ -3715,17 +3715,70 @@ Optional critique meta `url` names the http(s) page viewed and is never sent in
 the critique payload. A successful upload starts the silent, detached
 `critique-frames` worker, given the critique's id and the sign-in it uploaded
 under; it captures nothing for any other sign-in.
-Within a single 20-second budget it captures desktop 1440×900 and phone 390×844
-viewport WebPs (quality 80, one lower-quality retry if over 300 KB). Failed
-loads, documents answered with a non-2xx status, redirects to another origin
-or path (query/hash changes are allowed), and frames still over 300 KB are
-dropped. Every request below rechecks that sign-in, `critiques:write` and the
+Within a single 30-second budget it loads the page once at desktop 1440×900
+and once at phone 390×844, hides consent banners and overlays as the URL scan
+does, scrolls through it a window at a time (2.5 s at most) so what loads on
+scroll is there, and takes a full-page JPEG at quality 80, at most 20000 px
+tall. A capture over 300,000 bytes is re-encoded at 60, then 40, then cut
+from the bottom (to seven tenths at a time, never below the viewport height)
+until it fits; the height sent is the height kept. When the full-page capture
+fails or never fits, the first screen is taken instead, as a viewport JPEG
+from the top. Failed loads, documents answered with a non-2xx status,
+a page that ends up at another origin, path or query (only the hash may
+change; the stored `url` carries no query, so one added on load drops the
+frame), and
+frames that never fit are dropped. A capture that doesn't reach the bottom
+of the page (the fit or the height cap cut it, or only the first screen was
+taken of a taller page) carries `cut: true` on its attach; otherwise `cut` is
+left out. An image POST waits five seconds at most
+(other frame requests two), still under the six seconds `critiques off` and
+`forget` wait for the lock. No
+other page or state is opened.
+
+**Marks.** The critique meta may carry `marks`, a map from a finding id to a
+CSS selector (`{"F1": ".hero h1"}`). `critique-storage write` keeps the valid
+entries (id one capital letter then 1 to 99, selector 1 to 300 characters with
+no control characters, the first 24) in the frontmatter as one JSON string and
+drops the rest. The selectors never leave the machine and are not part of the
+upload payload. The worker receives the ids of this report's kind (`F` for a
+critique, which must also appear in the report text as a whole word; `A` for
+an audit, keyed by order) in a private file in the account directory, never
+on its command line, and removes it before anything else. In the same load as
+each capture it measures, in an isolated world the page's scripts can't reach,
+every selector that matches exactly one element (the walk stops at a second
+match, all the marks together test 200,000 elements and spend two seconds at
+most, and a selector containing `:has`, a backslash or `/*` is skipped); a
+sign-out removes any marks file left behind; a capture stitched from an inner
+scroller's tiles is not measured. Each rect becomes whole pixels in that
+capture (its document x less the capture's left edge), cut to the capture and
+kept when at least 1×1, each id once, at most 24, sent as
+`marks: [{id, box: [x, y, w, h]}]` on that capture. An attach the service
+refuses with 400 while it carries marks is sent once more without them.
+
+**Begun runs.** For a signed-in person whose `context` would print `PLAN: pro`
+or `PLAN: team`, with critique sync on, saved reports on for the project, a
+sign-in that can write critiques, critique uploads allowed for the project and
+the service taking critiques, `critique-storage slug <target>`
+(and `audit-storage slug`) also mints a random v4 UUID and keeps it in the
+account directory (`runs/`, keyed by sign-in, report kind, project root and
+slug, never in the project). Two overlapping calls for one report keep the
+first call's id; the second prints that id's address and opens nothing. Where the service has account pages it prints
+one more stdout line after the slug with `<home>/-/critiques?run=<id>`, and
+opens it in the browser unless `IMPECCABLE_NO_BROWSER`, `CI`,
+`IMPECCABLE_QUESTION_DISABLED`, `SSH_CONNECTION` or `SSH_TTY` is set (and,
+outside macOS and Windows, only with `DISPLAY` or `WAYLAND_DISPLAY`). The
+same call again within six hours keeps that id and prints the address
+without opening it again. The next upload of that report within six hours
+sends that id as `critiqueId`,
+and the kept id is removed once the service answers `recorded` or `repeat`.
+Otherwise nothing is kept, printed or opened, and no request is made before
+the sign-in and plan are read from files. Every request below rechecks that sign-in, `critiques:write` and the
 upload opt-outs under the critiques upload lock and sends while holding it,
 for two seconds at most like a report upload, so
 `critiques off` or `forget` stops the next one. Each frame reserves with
-`POST /cli/v1/critiques/captures` (`sha256`, `bytes`, `contentType`),
-optionally uploads with an authenticated WebP POST to the returned
-`uploadUrl` with exact Content-Length, then successful keys attach through
+`POST /cli/v1/critiques/captures` (`sha256`, `bytes`, `contentType`
+`image/jpeg`), optionally uploads with an authenticated `image/jpeg` POST to
+the returned `uploadUrl` with exact Content-Length, then successful keys attach through
 `POST /cli/v1/critiques/{critiqueId}/captures` with viewport, dimensions and
 optional cleaned title as `label`. No attach is sent without a successful
 frame. Errors are best effort; 429 stops the job, 404 on attach ends it,

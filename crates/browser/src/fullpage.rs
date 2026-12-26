@@ -638,6 +638,7 @@ fn capture_with(
                     document_height,
                     method: method::STITCHED,
                     origin_x: geometry.capture_origin_x(),
+                    inner_scroller: true,
                 });
             }
         }
@@ -671,6 +672,7 @@ fn capture_with(
                         document_height,
                         method: method::STITCHED,
                         origin_x: geometry.capture_origin_x(),
+                        inner_scroller: false,
                     });
                 }
             }
@@ -683,6 +685,7 @@ fn capture_with(
         document_height,
         method: method::BEYOND_VIEWPORT,
         origin_x: geometry.capture_origin_x(),
+        inner_scroller: false,
     };
     let vh = geometry.viewport_height;
     if height < 3.0 * vh {
@@ -1323,6 +1326,50 @@ fn decode_png(png_base64: &str) -> Option<RgbImage> {
     RgbImage::from_raw(info.width, info.height, rgb)
 }
 
+/// A capture's JPEG bytes at no more than `max_bytes`, for an upload with a size cap: as taken
+/// when it fits, else re-encoded at quality 60 and then 40, then cut from the bottom (seven
+/// tenths at a time, never below `min_height`) at 40 until it fits. Returns the bytes and the
+/// height kept, or `None` when even the shortest cut is too large or the image won't decode.
+pub fn fit_jpeg(jpeg_base64: &str, max_bytes: usize, min_height: u32) -> Option<(Vec<u8>, u32)> {
+    use base64::Engine;
+    let decode = |b64: &str| base64::engine::general_purpose::STANDARD.decode(b64).ok();
+    let taken = decode(jpeg_base64)?;
+    let img = decode_jpeg(jpeg_base64)?;
+    if !taken.is_empty() && taken.len() <= max_bytes {
+        return Some((taken, img.height()));
+    }
+    drop(taken);
+    // Every attempt encodes straight from the decoded pixels: a cut from the bottom is their
+    // first rows, so no attempt holds a second copy of a page that can be 20,000 px tall.
+    for quality in [60, 40] {
+        let bytes = encode_rows(&img, img.height(), quality)?;
+        if bytes.len() <= max_bytes {
+            return Some((bytes, img.height()));
+        }
+    }
+    let floor = min_height.clamp(1, img.height());
+    let mut height = img.height();
+    while height > floor {
+        height = ((height as f64 * 0.7) as u32).max(floor);
+        let bytes = encode_rows(&img, height, 40)?;
+        if bytes.len() <= max_bytes {
+            return Some((bytes, height));
+        }
+    }
+    None
+}
+
+/// The top `height` rows of `img` as JPEG bytes, without copying them.
+fn encode_rows(img: &RgbImage, height: u32, quality: u32) -> Option<Vec<u8>> {
+    let height = height.min(img.height());
+    let rows = img.as_raw().get(..img.width() as usize * height as usize * 3)?;
+    let mut bytes: Vec<u8> = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100) as u8)
+        .encode(rows, img.width(), height, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(bytes)
+}
+
 fn encode_jpeg(img: &RgbImage, quality: u32) -> Option<String> {
     let mut bytes: Vec<u8> = Vec::new();
     let encoder =
@@ -1335,6 +1382,25 @@ fn encode_jpeg(img: &RgbImage, quality: u32) -> Option<String> {
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn fit_jpeg_keeps_small_captures_and_cuts_large_ones_to_the_cap() {
+        // Noise compresses badly, so a tall noisy capture is over any small cap.
+        let mut seed = 7u32;
+        let img = RgbImage::from_fn(200, 2000, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            Rgb([(seed >> 16) as u8, (seed >> 8) as u8, seed as u8])
+        });
+        let b64 = encode_jpeg(&img, 80).unwrap();
+        let full = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64).unwrap();
+        let (same, h) = fit_jpeg(&b64, full.len(), 100).unwrap();
+        assert_eq!((same.len(), h), (full.len(), 2000));
+        let cap = full.len() / 6;
+        let (cut, h) = fit_jpeg(&b64, cap, 100).unwrap();
+        assert!(cut.len() <= cap && h < 2000 && h >= 100, "{} {h}", cut.len());
+        assert_eq!(decode_jpeg(&base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &cut)).unwrap().height(), h);
+        assert!(fit_jpeg(&b64, 100, 1000).is_none());
+    }
 
     fn striped(w: u32, h: u32, blank_from: u32, blank_to: u32) -> RgbImage {
         RgbImage::from_fn(w, h, |x, y| {

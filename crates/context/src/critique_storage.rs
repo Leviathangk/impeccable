@@ -83,6 +83,56 @@ pub fn clean_report_metadata(meta: &mut Map<String, Value>) {
             meta.remove(key);
         }
     }
+    // `marks` names the element each finding is about (`{"F1": ".hero h1"}`), so the screenshot
+    // worker can draw its box. Only the measured boxes ever leave the machine; the map
+    // is kept in the frontmatter as one JSON string, since the frontmatter holds scalars.
+    if let Some(value) = meta.remove("marks") {
+        let parsed = match value {
+            Value::String(s) => serde_json::from_str::<Value>(&s).ok(),
+            other => Some(other),
+        };
+        let marks = parsed.as_ref().map(clean_marks).unwrap_or_default();
+        if !marks.is_empty() {
+            meta.insert("marks".into(), Value::String(Value::Object(marks).to_string()));
+        }
+    }
+}
+
+/// Most marks one capture carries; the service refuses more.
+pub const MAX_MARKS: usize = 24;
+
+/// A mark id: one capital letter, then 1 to 99 (`F1`, `A12`).
+pub fn is_mark_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (2..=3).contains(&b.len())
+        && b[0].is_ascii_uppercase()
+        && (b'1'..=b'9').contains(&b[1])
+        && b[2..].iter().all(u8::is_ascii_digit)
+}
+
+/// The valid entries of a `marks` map: a mark id to a CSS selector of at most 300 characters
+/// with no control characters, the first [`MAX_MARKS`] in the map's order. Anything else is
+/// dropped, never an error: a bad mark only costs its box.
+pub fn clean_marks(value: &Value) -> Map<String, Value> {
+    let Some(map) = value.as_object() else { return Map::new() };
+    map.iter()
+        .filter(|(id, _)| is_mark_id(id))
+        .filter_map(|(id, sel)| {
+            let sel = sel.as_str()?.trim();
+            (!sel.is_empty() && sel.chars().count() <= 300 && !sel.chars().any(char::is_control))
+                .then(|| (id.clone(), Value::String(sel.to_string())))
+        })
+        .take(MAX_MARKS)
+        .collect()
+}
+
+/// The project root reports for `target` are stored under, and its slug, as `write` resolves
+/// them: what a critique begun before its report is written is keyed by.
+pub fn root_and_slug(target: &str, cwd: &str, env: &Env) -> Option<(String, String)> {
+    let root = storage_root(target, cwd, env);
+    // As `write` names the report's file, so the two agree on the key.
+    let slug = coerce_slug(Some(target), cwd, &root)?;
+    Some((root, slug))
 }
 
 fn serialize_frontmatter(obj: &Map<String, Value>) -> String {
@@ -1388,6 +1438,40 @@ mod tests_reports {
         assert!(!format!("{path}{saved}").contains("SECRET123") && !format!("{path}{saved}").contains("frag"), "{path}\n{saved}");
         assert_eq!(parse_frontmatter(&saved)["target"], "https://preview.example.com/p/x");
         let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn marks_keep_valid_entries_and_round_trip_through_frontmatter() {
+        let mut meta = serde_json::json!({
+            "marks": {
+                "F1": "a[href=\"#plans\"]:hover",
+                "F2": "  ",
+                "f3": ".lower",
+                "F0": ".zero",
+                "F100": ".big",
+                "A12": "#pricing .card:nth-child(2)",
+                "F4": "x".repeat(301),
+                "F5": "bad\u{7}sel",
+                "F6": 3
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        clean_report_metadata(&mut meta);
+        let kept = serde_json::json!({"F1": "a[href=\"#plans\"]:hover", "A12": "#pricing .card:nth-child(2)"});
+        assert_eq!(meta["marks"], Value::String(kept.to_string()));
+        let back = parse_frontmatter(&format!("{}\nbody\n", serialize_frontmatter(&meta)));
+        assert_eq!(back["marks"], meta["marks"]);
+        // A second clean (the upload's) reads the kept string and keeps it as it was.
+        let mut again = back.clone();
+        clean_report_metadata(&mut again);
+        assert_eq!(again["marks"], meta["marks"]);
+        let many: Map<String, Value> = (1..=30).map(|n| (format!("F{n}"), Value::String(format!(".f{n}")))).collect();
+        assert_eq!(clean_marks(&Value::Object(many)).len(), MAX_MARKS);
+        let mut none = serde_json::json!({"marks": {"x": ".y"}}).as_object().unwrap().clone();
+        clean_report_metadata(&mut none);
+        assert!(none.get("marks").is_none());
     }
 
     #[test]

@@ -498,6 +498,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     .any(|a| matches!(a.as_str(), "--quiet" | "--json" | "-json" | "--github"));
                 impeccable_account::critiques::after_save(io, &snapshot, impeccable_account::critiques::Report::Critique, quiet);
             }
+            // A critique's first storage call: for a Pro account whose critiques upload, its page
+            // opens now and fills in when the report is saved.
+            if code == 0 && rest.first().is_some_and(|a| a == "slug") {
+                let cwd = io.cwd.to_string_lossy().into_owned();
+                let target = rest.get(1).map(String::as_str).unwrap_or("");
+                if let Some((root, slug)) = impeccable_context::critique_storage::root_and_slug(target, &cwd, &io.env) {
+                    impeccable_account::critique_run::begin(io, impeccable_account::critiques::Report::Critique, &root, &slug);
+                }
+            }
             code
         }
         "audit-storage" => {
@@ -508,6 +517,13 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if let Some(snapshot) = saved {
                 let quiet = rest.iter().any(|a| matches!(a.as_str(), "--quiet" | "--json" | "-json" | "--github"));
                 impeccable_account::critiques::after_save(io, &snapshot, impeccable_account::critiques::Report::Audit, quiet);
+            }
+            if code == 0 && rest.first().is_some_and(|a| a == "slug") {
+                let cwd = io.cwd.to_string_lossy().into_owned();
+                let target = rest.get(1).map(String::as_str).unwrap_or("");
+                if let Some((root, slug)) = impeccable_context::critique_storage::root_and_slug(target, &cwd, &io.env) {
+                    impeccable_account::critique_run::begin(io, impeccable_account::critiques::Report::Audit, &root, &slug);
+                }
             }
             code
         }
