@@ -1361,10 +1361,35 @@ pub(crate) fn renew_for_upload_env(
     budget: std::time::Duration,
     verb: &str,
 ) -> Option<Session> {
+    renew_for_upload_args(env, account, started, budget, verb, &[])
+}
+
+/// [`renew_for_upload`] that learns a subjectless sign-in's subject: the child renews `login`
+/// even with a live access token, and only `login` (see [`run_upload_refresh`]).
+pub(crate) fn renew_subject_for_upload(
+    io: &impeccable_common::Io,
+    account: &Account,
+    login: u64,
+    started: std::time::Instant,
+    budget: std::time::Duration,
+) -> Option<Session> {
+    let login = login.to_string();
+    renew_for_upload_args(&io.env, account, started, budget, "critiques-refresh", &["--subject-for", &login])
+}
+
+fn renew_for_upload_args(
+    env: &std::collections::HashMap<String, String>,
+    account: &Account,
+    started: std::time::Instant,
+    budget: std::time::Duration,
+    verb: &str,
+    args: &[&str],
+) -> Option<Session> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe().ok()?);
     command
         .arg(verb)
+        .args(args)
         .env_clear()
         .envs(env)
         .stdin(Stdio::null())
@@ -1390,11 +1415,17 @@ pub(crate) fn renew_for_upload_env(
     }
 }
 
-/// Hidden renewal-only verb. A busy lifecycle lock skips renewal immediately.
+/// Hidden renewal-only verb. A busy lifecycle lock skips renewal immediately. With
+/// `--subject-for <login>` it renews that subjectless sign-in to learn its subject.
 pub(crate) fn run_upload_refresh(args: &[String], io: &mut impeccable_common::Io) -> i32 {
-    if !args.is_empty() {
-        return 1;
-    }
+    let subject_for = match args {
+        [] => None,
+        [flag, login] if flag == "--subject-for" => match login.parse::<u64>() {
+            Ok(login) => Some(login),
+            Err(_) => return 1,
+        },
+        _ => return 1,
+    };
     let Ok(account) = Account::from_env(&io.env) else {
         return 0;
     };
@@ -1402,6 +1433,36 @@ pub(crate) fn run_upload_refresh(args: &[String], io: &mut impeccable_common::Io
     else {
         return 0;
     };
+    if let Some(login) = subject_for {
+        // A sign-in saved by an older CLI names no account subject, and every upload fails
+        // closed without one. Renew it once, live token or not, so the token response's `sub` is
+        // recorded. Only a renewal that completed and still named no subject is remembered, so a
+        // network failure or a busy lock tries again on the next upload.
+        let subjectless = |s: &State| {
+            !s.subject.as_deref().is_some_and(crate::uploads::is_valid_subject)
+        };
+        if session.state.login != login
+            || !subjectless(&session.state)
+            || crate::uploads::subject_unknown(&account, login)
+        {
+            return 0;
+        }
+        let Ok(lock) = session.store.lock_for(std::time::Duration::ZERO) else {
+            return 0;
+        };
+        // This renewal belongs to the sign-in it was started for. A sign-in made meanwhile, at
+        // any point since the parent read it, is left alone: neither renewed nor marked.
+        if session.store.state().filter(|s| s.signed_in).map(|s| s.login) != Some(login) {
+            return 0;
+        }
+        if session.refresh_holding(&lock).is_ok()
+            && session.state.login == login
+            && subjectless(&session.state)
+        {
+            crate::uploads::mark_subject_unknown(&account, login);
+        }
+        return 0;
+    }
     let _ = session.access_token_within(std::time::Duration::ZERO);
     0
 }

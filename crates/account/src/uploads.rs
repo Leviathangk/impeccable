@@ -127,7 +127,7 @@ pub fn settings_destination(account: &Account) -> String {
     }
 }
 
-fn is_valid_subject(s: &str) -> bool {
+pub(crate) fn is_valid_subject(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && !s.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -190,6 +190,59 @@ fn read_raw(account: &Account) -> Option<Stored> {
         server_updated_at,
         pending_push,
     })
+}
+
+fn subject_unknown_path(account: &Account, login: u64) -> std::path::PathBuf {
+    // `uploads-` prefix: a sign-out's `clear_locked` removes it with the switches.
+    account.dir().join(format!("uploads-subject-unknown-{login}"))
+}
+
+/// Whether a renewal of sign-in `login` already completed without naming an account subject.
+pub(crate) fn subject_unknown(account: &Account, login: u64) -> bool {
+    crate::store::read_private(&subject_unknown_path(account, login))
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+pub(crate) fn mark_subject_unknown(account: &Account, login: u64) {
+    let _ = crate::store::write_private(&subject_unknown_path(account, login), b"renewed");
+}
+
+/// Whether the stored sign-in names no account subject (one an older CLI saved). Nothing can be
+/// sent until a renewal learns it. Stored state only.
+pub fn subjectless(account: &Account) -> bool {
+    is_signed_in(account) && active_subject_identity(account).is_none()
+}
+
+/// Whether a subjectless sign-in already renewed and still names no subject, so only signing in
+/// again can fix it. Stored state only.
+pub fn needs_fresh_sign_in(account: &Account) -> bool {
+    subjectless(account)
+        && Store::new(account)
+            .state()
+            .filter(|s| s.signed_in)
+            .is_some_and(|s| subject_unknown(account, s.login))
+}
+
+/// A subjectless sign-in learns its subject from one renewal, run by the detached
+/// renewal verb so a rotation in flight is never cut off, waiting at most `wait` for it. Returns
+/// whether the sign-in now names a subject. Never prompts; skips in CI.
+fn backfill_subject(io: &Io, account: &Account, wait: Duration) -> bool {
+    if active_subject_identity(account).is_some() {
+        return true;
+    }
+    let Some(state) = Store::new(account).state().filter(|s| s.signed_in) else {
+        return false;
+    };
+    if wait.is_zero()
+        || io.env.get("CI").is_some_and(|v| !v.is_empty())
+        || subject_unknown(account, state.login)
+    {
+        return false;
+    }
+    let _ = crate::session::renew_subject_for_upload(io, account, state.login, Instant::now(), wait);
+    active_subject_identity(account).is_some_and(|a| a.login == state.login)
 }
 
 /// Verified sign-in identity for subject-bound upload consent. Never constructed when `sub` is
@@ -403,6 +456,13 @@ pub fn signed_in(io: &Io) -> bool {
 /// One-line Settings hint printed by per-feature status commands when a kind is still off.
 pub fn still_off(io: &Io, kind: Kind) -> Option<String> {
     let account = Account::from_env(&io.env).ok()?;
+    if needs_fresh_sign_in(&account) {
+        return Some(format!("{}\n", sign_in_again(&io.env)));
+    }
+    // Not renewed yet: the next upload renews it, and Settings can't help either way.
+    if subjectless(&account) {
+        return None;
+    }
     (signed_in(io) && !on(&account).contains(&kind)).then(|| {
         format!(
             "Nothing is sent until you turn on {} in {}.\n",
@@ -410,6 +470,14 @@ pub fn still_off(io: &Io, kind: Kind) -> Option<String> {
             settings_destination(&account),
         )
     })
+}
+
+/// What a subjectless sign-in says in place of the Settings hint: Settings can't help it.
+pub fn sign_in_again(env: &std::collections::HashMap<String, String>) -> String {
+    format!(
+        "This sign-in is from an older Impeccable and can't send anything. Run `{}` to sign in again.",
+        crate::next_step::login_command(env)
+    )
 }
 
 /// Switch `kinds` on with no question asked: only for tests, which stand in for a person who said
@@ -648,6 +716,7 @@ pub fn set_explicit_for_signed_in(io: &Io, kind: Kind, enabled: bool) -> Result<
     let Ok(account) = Account::from_env(&io.env) else {
         return Ok(());
     };
+    backfill_subject(io, &account, SHARING_DEADLINE);
     let Some(expected) = active_subject_identity(&account) else {
         return Ok(());
     };
@@ -795,11 +864,17 @@ fn ask_in_place_with_budget(
     let Ok(account) = Account::from_env(&io.env) else {
         return false;
     };
+    let Some(login) = Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login) else {
+        return false;
+    };
+    // A subjectless sign-in may learn its subject in this sync, so the identity is read after it:
+    // the same login, with the subject it had or the one it first learned.
+    let before = active_subject_identity(&account);
+    sync_from_server_for_upload(io, &account, root, max_sync_wait);
     let Some(expected) = active_subject_identity(&account) else {
         return false;
     };
-    sync_from_server_for_upload(io, &account, root, max_sync_wait);
-    if active_subject_identity(&account).as_ref() != Some(&expected) {
+    if expected.login != login || before.as_ref().is_some_and(|b| b != &expected) {
         return false;
     }
     if allowed_in_for_identity(
@@ -1015,11 +1090,15 @@ pub fn sync_from_server_for_upload(
         || io.env.get("CI").is_some_and(|v| !v.is_empty())
         || opted_out(&io.cwd)
         || root.is_some_and(opted_out)
-        || active_subject_identity(account).is_none()
     {
         return;
     }
     let deadline = Instant::now() + max_wait.min(SHARING_DEADLINE);
+    // The pull below has to follow the backfill: a new subject clears a legacy `uploads.json`,
+    // so the person's Settings can only come back from the server.
+    if !backfill_subject(io, account, remaining(deadline).unwrap_or_default()) {
+        return;
+    }
     let Some(wait) = remaining(deadline) else {
         return;
     };

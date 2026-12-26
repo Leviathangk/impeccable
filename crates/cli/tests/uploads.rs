@@ -673,3 +673,182 @@ fn forced_account_switch_clears_consent_while_same_person_relogin_keeps_pending_
         "pending refusal kept across subjectless re-login + refresh must beat stale server design:true"
     );
 }
+
+/// Signs in again the way an older CLI did: the token response names no `sub`, so the stored
+/// sign-in carries no account subject.
+fn sign_in_without_subject(fake: &Fake, env: &HashMap<String, String>, root: &Path) {
+    fake.knobs.lock().unwrap().omit_token_sub = true;
+    let mut child = impeccable(env, root, &["login", "--no-browser", "--force"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    browser(url.trim());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let account = impeccable_account::config::Account::from_env(env).unwrap();
+    assert!(impeccable_account::uploads::subjectless(&account));
+    assert!(
+        !impeccable_account::uploads::needs_fresh_sign_in(&account),
+        "not renewed yet, so not yet a sign-in-again case"
+    );
+    // A status read before any renewal stays quiet: no Settings hint, no sign-in-again line.
+    let status = run(env, root, &["critiques", "status"]);
+    let said = String::from_utf8_lossy(&status.stdout);
+    assert!(!said.contains("Settings") && !said.contains("sign in again"), "{said}");
+}
+
+fn write_critique(env: &HashMap<String, String>, root: &Path) -> String {
+    let out = impeccable(env, root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_sign_in_without_subject_renews_once_and_the_same_save_uploads() {
+    let (fake, env, root) = signed_in("subjectless-renews");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    sign_in_without_subject(&fake, &env, &root);
+    // A legacy local "on" with no subject: never honoured, before or after the subject arrives.
+    impeccable_account::store::write_private(
+        &account.dir().join("uploads.json"),
+        br#"{"on":["design"],"healthMigrated":true}"#,
+    )
+    .unwrap();
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        r#"{"version":1,"rev":1,"updatedAt":"2026-12-26T00:00:00Z","sharing":{"critiques":true}}"#,
+    );
+
+    // CI never renews, syncs or uploads.
+    let tokens_before = fake.hits("/oauth/token");
+    let mut ci_env = env.clone();
+    ci_env.insert("CI".into(), "1".into());
+    write_critique(&ci_env, &root);
+    assert_eq!(fake.hits("/oauth/token"), tokens_before, "CI must not renew");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // The service sends `sub` now: one renewal, live token and all, and this same save uploads.
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let said = write_critique(&env, &root);
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1, "exactly one renewal: {said}");
+    assert!(!impeccable_account::uploads::subjectless(&account));
+    assert_eq!(fake.hits("/cli/v1/critiques"), 1, "the save that renewed must upload: {said}");
+    assert!(!said.contains("Not saved"), "{said}");
+    assert!(
+        !impeccable_account::uploads::on(&account).contains(&impeccable_account::uploads::Kind::Design),
+        "a legacy subjectless switch must not turn on once the subject arrives"
+    );
+
+    // Signed in with a subject, the next save renews nothing more.
+    write_critique(&env, &root);
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1);
+    assert_eq!(fake.hits("/cli/v1/critiques"), 2);
+}
+
+#[test]
+fn a_sign_in_the_service_never_names_says_sign_in_again_not_settings() {
+    let (fake, env, root) = signed_in("subjectless-sign-in-again");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    sign_in_without_subject(&fake, &env, &root);
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        r#"{"version":1,"rev":1,"updatedAt":"2026-12-26T00:00:00Z","sharing":{"critiques":true}}"#,
+    );
+    let tokens_before = fake.hits("/oauth/token");
+    let sharing_before = fake.hits("/cli/v1/sharing");
+
+    let said = write_critique(&env, &root);
+    assert!(said.contains("Not saved to Impeccable"), "{said}");
+    assert!(said.contains("Run `") && said.contains(" login` to sign in again"), "{said}");
+    assert!(!said.contains("Settings"), "Settings can't fix a subjectless sign-in: {said}");
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1, "one renewal to look for the subject");
+    assert!(impeccable_account::uploads::needs_fresh_sign_in(&account));
+
+    // Once is once: later commands neither renew again nor reach Settings or uploads.
+    let again = write_critique(&env, &root);
+    assert!(again.contains("to sign in again"), "{again}");
+    let on = run(&env, &root, &["critiques", "on"]);
+    let on_said = String::from_utf8_lossy(&on.stdout);
+    assert!(on_said.contains("to sign in again") && !on_said.contains("Settings"), "{on_said}");
+    let status = run(&env, &root, &["critiques", "status"]);
+    let status_said = String::from_utf8_lossy(&status.stdout);
+    assert!(status_said.contains("to sign in again"), "{status_said}");
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1, "the renewal runs once per sign-in");
+    assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before);
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // Signing in again (the service now names the person) fixes it.
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let mut child = impeccable(&env, &root, &["login", "--no-browser", "--force"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    browser(url.trim());
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(!impeccable_account::uploads::subjectless(&account));
+    let fixed = write_critique(&env, &root);
+    assert!(!fixed.contains("Not saved"), "{fixed}");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 1);
+}
+
+#[test]
+fn a_sign_in_without_subject_renews_for_design_uploads_too() {
+    let (fake, env, root) = signed_in("subjectless-design");
+    sign_in_without_subject(&fake, &env, &root);
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        r#"{"version":1,"rev":1,"updatedAt":"2026-12-26T00:00:00Z","sharing":{"design":true}}"#,
+    );
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let tokens_before = fake.hits("/oauth/token");
+    let det = run(&env, &root, &["detect", "."]);
+    assert!(matches!(det.status.code(), Some(0 | 2)));
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1, "one renewal through the design consent path");
+    assert_eq!(fake.hits("/cli/v1/design"), 1, "the same detect uploads DESIGN.md once Settings say yes");
+}
+
+#[test]
+fn the_subject_renewal_renews_only_the_sign_in_it_was_started_for() {
+    let (fake, env, root) = signed_in("subjectless-bound");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    sign_in_without_subject(&fake, &env, &root);
+    let login = impeccable_account::store::Store::new(&account).state().unwrap().login;
+    let tokens_before = fake.hits("/oauth/token");
+
+    // Started for an earlier sign-in, the renewal leaves this one alone: no token call, no marker.
+    let stale = (login - 1).to_string();
+    assert!(run(&env, &root, &["critiques-refresh", "--subject-for", &stale]).status.success());
+    assert_eq!(fake.hits("/oauth/token"), tokens_before);
+    assert!(impeccable_account::uploads::subjectless(&account));
+    assert!(!impeccable_account::uploads::needs_fresh_sign_in(&account));
+    assert!(!run(&env, &root, &["critiques-refresh", "--subject-for", "x"]).status.success());
+
+    // Started for this one, it renews it and records the subject.
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let own = login.to_string();
+    assert!(run(&env, &root, &["critiques-refresh", "--subject-for", &own]).status.success());
+    assert_eq!(fake.hits("/oauth/token"), tokens_before + 1);
+    assert!(!impeccable_account::uploads::subjectless(&account));
+}

@@ -255,6 +255,29 @@ pub(crate) fn ready(io: &Io, root: Option<&std::path::Path>) -> Result<(Account,
     }
 }
 
+/// The sign-in as it stands after a Settings sync. The sync may renew a subjectless sign-in to
+/// learn its subject, so a snapshot taken before it would no longer match the session and the
+/// save would stop as switched. Anything else that moved still stops it.
+pub(crate) fn after_sync(
+    (account, before): (Account, crate::store::State),
+) -> Result<(Account, crate::store::State), Stop> {
+    match crate::store::Store::new(&account).state().filter(|s| s.signed_in) {
+        Some(now) if same_sign_in_after_sync(&before, &now) => Ok((account, now)),
+        _ => Err(Stop::Switched),
+    }
+}
+
+/// One sign-in, renewed at most: same login, issuer and sign-out lineage, a generation that never
+/// went back, and a subject that stayed put or was first learned.
+fn same_sign_in_after_sync(before: &crate::store::State, now: &crate::store::State) -> bool {
+    now.signed_in
+        && now.login == before.login
+        && now.issuer == before.issuer
+        && now.signed_out_at == before.signed_out_at
+        && now.generation >= before.generation
+        && (now.subject == before.subject || before.subject.is_none())
+}
+
 /// OAuth metadata boolean controlling whether CLI critique and critique-frame uploads are enabled.
 /// Missing, false, offline, or unreadable metadata all fail closed (local-only, silent).
 pub(crate) const CRITIQUE_UPLOADS_FIELD: &str = "impeccable_critique_uploads";
@@ -522,13 +545,17 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         root,
         Duration::from_secs(2),
     );
-    if crate::store::Store::new(&signed_in.0)
-        .state()
-        .filter(|s| s.signed_in)
-        .map(|s| s.login)
-        != Some(signed_in.1.login)
-    {
-        return stopped(Stop::Switched);
+    let signed_in = match after_sync(signed_in) {
+        Ok(signed_in) => signed_in,
+        Err(stop) => return stopped(stop),
+    };
+    if crate::uploads::needs_fresh_sign_in(&signed_in.0) {
+        return not_saved(crate::uploads::sign_in_again(&io.env));
+    }
+    if crate::uploads::subjectless(&signed_in.0) {
+        // The renewal that learns the subject timed out (it carries on) or failed (no marker is
+        // set, so the next save tries again). Either way, saving again is the step.
+        return not_saved("your sign-in couldn't be renewed in time; save the critique again to retry");
     }
     if !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, root) {
         let on_cmd = crate::next_step::command(&io.env, "critiques on");
@@ -719,6 +746,49 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 /// Hidden renewal-only verb; shared with DESIGN.md uploads.
 pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
     crate::session::run_upload_refresh(args, io)
+}
+
+#[cfg(test)]
+mod after_sync_tests {
+    use super::*;
+    use crate::store::{Backend, State};
+
+    fn state(subject: Option<&str>) -> State {
+        State {
+            schema: 1,
+            taste: false,
+            scopes: vec![],
+            issuer: "http://127.0.0.1:1".into(),
+            generation: 3,
+            signed_in: true,
+            backend: Backend::File,
+            token_endpoint: "http://127.0.0.1:1/oauth/token".into(),
+            revocation_endpoint: None,
+            login: 2,
+            subject: subject.map(Into::into),
+            signed_out_at: 1,
+            file_until_signed: false,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
+        }
+    }
+
+    #[test]
+    fn only_a_renewal_or_a_first_learned_subject_passes() {
+        let before = state(None);
+        let renewed = State { generation: 4, subject: Some("user-1".into()), ..before.clone() };
+        assert!(same_sign_in_after_sync(&before, &renewed), "learning the subject keeps the save");
+        assert!(same_sign_in_after_sync(&renewed, &State { generation: 5, ..renewed.clone() }));
+
+        let other = State { subject: Some("user-2".into()), ..renewed.clone() };
+        assert!(!same_sign_in_after_sync(&renewed, &other), "a different subject is a switch");
+        assert!(!same_sign_in_after_sync(&renewed, &State { subject: None, ..renewed.clone() }));
+        assert!(!same_sign_in_after_sync(&before, &State { login: 4, ..renewed.clone() }));
+        assert!(!same_sign_in_after_sync(&before, &State { signed_out_at: 3, ..renewed.clone() }));
+        assert!(!same_sign_in_after_sync(&before, &State { generation: 2, ..before.clone() }));
+        assert!(!same_sign_in_after_sync(&before, &State { issuer: "http://x".into(), ..before.clone() }));
+        assert!(!same_sign_in_after_sync(&before, &State { signed_in: false, ..before.clone() }));
+    }
 }
 
 #[cfg(test)]
