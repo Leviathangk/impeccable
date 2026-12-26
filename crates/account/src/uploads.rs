@@ -499,6 +499,8 @@ pub fn seed(account: &Account, kinds: &[Kind]) {
 
 fn clear_locked(account: &Account) {
     let _ = std::fs::remove_file(path(account));
+    // Begun critique runs belong to the sign-in that minted them.
+    let _ = std::fs::remove_dir_all(account.dir().join("runs"));
     if let Ok(entries) = std::fs::read_dir(account.dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name();

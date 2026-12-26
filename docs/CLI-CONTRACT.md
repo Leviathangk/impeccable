@@ -3747,9 +3747,8 @@ on its command line, and removes it before anything else. In the same load as
 each capture it measures, in an isolated world the page's scripts can't reach,
 every selector that matches exactly one element (the walk stops at a second
 match, all the marks together test 200,000 elements and spend two seconds at
-most, and a selector using `:has()` or any backslash escape is skipped); a
-sign-out
-removes any marks file left behind; a capture stitched from an inner
+most, and a selector containing `:has`, a backslash or `/*` is skipped); a
+sign-out removes any marks file left behind and any begun runs; a capture stitched from an inner
 scroller's tiles is not measured. Each rect becomes whole pixels in that
 capture (its document x less the capture's left edge), cut to the capture and
 kept when at least 1×1, each id once, at most 24, sent as
